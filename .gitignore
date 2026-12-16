@@ -1,0 +1,28 @@
+# --- Local secrets & environment ---
+.env
+.env.*
+!.env.example
+data/settings.json
+
+# --- Runtime data (user projects, generated slides, exports) ---
+data/
+!data/.gitkeep
+
+# --- Python / virtualenv / caches ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# --- Node / frontend build artifacts (dist IS committed for zero-setup serve) ---
+web/node_modules/
+
+# --- OS / editor noise ---
+.DS_Store
+*.log
+.idea/
+.vscode/
+
+# --- Local test scratch ---
+.pytest_tmp/
