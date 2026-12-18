@@ -1,0 +1,87 @@
+{
+  "version": "1.0.0",
+  "description": "工业与有色冶炼高管汇报前置质检规则：行业术语黑名单、免责腔清洗、单页字数上限与结构校验",
+  "word_count_limits": {
+    "normal_slide_max_chars": 420,
+    "table_slide_max_chars": 460,
+    "mockup_slide_max_chars": 540,
+    "warn_chars": 340,
+    "title_max_chars": 36
+  },
+  "required_sections": [
+    "## 1.",
+    "## 2.",
+    "## 3.",
+    "## 4.",
+    "## 5."
+  ],
+  "forbidden_terms": [
+    {
+      "term": "影子验证",
+      "severity": "ERROR",
+      "replacement": "工业验证 / 工业试验",
+      "reason": "互联网算法术语，不符合有色冶炼科技立项规范"
+    },
+    {
+      "term": "影子判读",
+      "severity": "ERROR",
+      "replacement": "工业试验判读 / 后台判读",
+      "reason": "互联网算法术语，建议改用工业试验表述"
+    },
+    {
+      "term": "影子运行",
+      "severity": "ERROR",
+      "replacement": "集成工业试验",
+      "reason": "建议统一为工业试验口径"
+    },
+    {
+      "term": "影子期",
+      "severity": "ERROR",
+      "replacement": "工业试验期",
+      "reason": "建议统一为工业试验期"
+    },
+    {
+      "term": "影子评分",
+      "severity": "ERROR",
+      "replacement": "工业试验评分",
+      "reason": "建议统一为工业试验评分"
+    },
+    {
+      "term": "旁路试运行",
+      "severity": "ERROR",
+      "replacement": "工业验证 / 工业试验",
+      "reason": "工控/OT语境中“旁路(Bypass)”易引起联锁旁路安全歧义"
+    },
+    {
+      "term": "旁路判读",
+      "severity": "ERROR",
+      "replacement": "后台工业试验判读",
+      "reason": "避免与自控联锁旁路混淆"
+    },
+    {
+      "term": "原页仅有页码",
+      "severity": "ERROR",
+      "replacement": "删除草稿占位页",
+      "reason": "属于未清理的内部草稿穿帮残留"
+    },
+    {
+      "term": "本页未提供",
+      "severity": "WARN",
+      "replacement": "直接删除无数据标签",
+      "reason": "避免在汇报页面展示空免责噪音"
+    },
+    {
+      "term": "待核准",
+      "severity": "WARN",
+      "replacement": "给出推荐基准值（如：推荐5#转炉/30-50炉）供会上微调",
+      "reason": "高管汇报应提供选择题而非大量填空题（每页建议 ≤ 1 处）",
+      "max_allowed_per_slide": 1
+    },
+    {
+      "term": "签字：____",
+      "severity": "ERROR",
+      "replacement": "改为专题会决议选项表",
+      "reason": "国企立项走会议纪要与OA流程，PPT末页不宜放手写签字横线"
+    }
+  ]
+}
