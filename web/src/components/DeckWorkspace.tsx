@@ -139,6 +139,23 @@ export const DeckWorkspace: React.FC<Props> = ({
   const [estimate, setEstimate] = useState<CostEstimate | null>(null);
   const [qaResult, setQaResult] = useState<{ report: DeckQAReport; contact_sheet_url: string | null } | null>(null);
   const [qaLoading, setQaLoading] = useState(false);
+  const [autoFixLoading, setAutoFixLoading] = useState(false);
+  const [autoFixReport, setAutoFixReport] = useState<{
+    fixed_pages: number;
+    split_suggested_pages: number;
+    warnings_before: number;
+    warnings_after: number;
+    pages: {
+      page_id: string;
+      page_num: number;
+      title: string;
+      before_count: number;
+      after_count: number;
+      actions_applied: string[];
+      split_suggested: boolean;
+      fixed: boolean;
+    }[];
+  } | null>(null);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
 
@@ -490,6 +507,28 @@ export const DeckWorkspace: React.FC<Props> = ({
       onNotify(err.message || "视觉体检失败", true);
     } finally {
       setQaLoading(false);
+    }
+  };
+
+  const handleRunAutoFix = async () => {
+    setAutoFixLoading(true);
+    try {
+      const res = await api.autoFixTemplates(project.id);
+      onProjectUpdated(res.project);
+      setAutoFixReport({
+        fixed_pages: res.fixed_pages,
+        split_suggested_pages: res.split_suggested_pages,
+        warnings_before: res.warnings_before,
+        warnings_after: res.warnings_after,
+        pages: res.pages,
+      });
+      onNotify(
+        `排版体检修复完成：告警 ${res.warnings_before} → ${res.warnings_after}，自动优化 ${res.fixed_pages} 页`
+      );
+    } catch (err: any) {
+      onNotify(err.message || "一键体检并修复失败", true);
+    } finally {
+      setAutoFixLoading(false);
     }
   };
 
@@ -846,6 +885,18 @@ export const DeckWorkspace: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={autoFixLoading || project.pages.length === 0}
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      handleRunAutoFix();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
+                  >
+                    <Wand2 className="h-3.5 w-3.5 text-indigo-600" />
+                    {autoFixLoading ? "体检修复中…" : "一键体检并修复（0 Token）"}
+                  </button>
+                  <button
+                    type="button"
                     disabled={qaLoading || generatedCount === 0}
                     onClick={() => {
                       setMoreToolsOpen(false);
@@ -977,6 +1028,58 @@ export const DeckWorkspace: React.FC<Props> = ({
                 <li key={i}>{t}</li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {/* Optional Auto-Fix QA Report Summary */}
+        {autoFixReport && (
+          <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-indigo-950">
+                自动排版体检修复：告警 {autoFixReport.warnings_before} → {autoFixReport.warnings_after}
+                （优化 {autoFixReport.fixed_pages} 页
+                {autoFixReport.split_suggested_pages > 0 ? `，${autoFixReport.split_suggested_pages} 页建议拆页` : ""}）
+              </span>
+              <button
+                type="button"
+                onClick={() => setAutoFixReport(null)}
+                className="text-[11px] text-slate-500 hover:text-slate-700"
+              >
+                关闭
+              </button>
+            </div>
+            {autoFixReport.pages.some((p) => p.fixed || p.split_suggested) ? (
+              <div className="mt-2 space-y-1">
+                {autoFixReport.pages
+                  .filter((p) => p.fixed || p.split_suggested)
+                  .map((p) => (
+                    <div
+                      key={p.page_id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <span className="mr-1.5 font-bold text-indigo-700">P{p.page_num}</span>
+                        <span className="font-semibold text-slate-800">{p.title}</span>
+                        <span className="ml-2 text-[11px] text-slate-500">
+                          {p.actions_applied.join("；") || (p.split_suggested ? "内容偏多，建议拆分为两页" : "")}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudioSeedInstruction("");
+                          setStudioPageId(p.page_id);
+                        }}
+                        className="shrink-0 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        打开模板直编
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <div className="mt-1 text-[11px] text-emerald-700">全部页面版式健康，无需自动修复。</div>
+            )}
           </div>
         )}
 

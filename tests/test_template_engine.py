@@ -24,6 +24,7 @@ from ppt_engine.template_engine import (
     TemplateStepItem,
     TemplateTableData,
     audit_template_spec,
+    auto_fix_slide_overflow,
     export_template_deck_pptx,
     infer_template_spec_from_slide,
     render_template_slide_to_pptx,
@@ -232,3 +233,65 @@ def test_template_api_endpoints_and_workflow_export(tmp_path: Path):
     assert len(prs.slides) == 2
     all_text = "\n".join(sh.text_frame.text for sh in prs.slides[1].shapes if sh.has_text_frame)
     assert "实时修改后的标题" in all_text
+
+
+def test_qa_auto_fix_loop_and_api(tmp_path: Path):
+    # 1. Missing illustration + >4 KPI cards + long title with separator
+    overcrowded = TemplateSlideSpec(
+        layout_id="kpi_cards_3",
+        header=TemplateHeader(
+            title="这是一个非常长的核心业务汇报结论标题——用来测试自动将后半句下移副标题不会丢字"
+        ),
+        slots=TemplateSlots(
+            cards=[
+                TemplateCardItem(metric=f"{i}%", label=f"指标{i}", detail="说明")
+                for i in range(1, 7)
+            ],
+            illustration=TemplateIllustrationSlot(enabled=True, asset_path="/nonexistent/foo.png"),
+        ),
+    )
+    low_contrast = ColorPalette(main="#FFFFFF", secondary="#F8FAFC", accent="#FFFFFF")
+    res = auto_fix_slide_overflow(overcrowded, palette=low_contrast)
+    assert res["fixed"] is True
+    assert res["spec"].layout_id == "split_media_text"
+    assert res["spec"].slots.illustration.enabled is False
+    assert len(res["spec"].header.title) <= 36
+    assert "用来测试" in res["spec"].header.subtitle
+    assert any("对比度" in w for w in res["before_warnings"])
+    assert len(res["after_warnings"]) < len(res["before_warnings"])
+
+    # 2. Idempotency check: running auto-fix again doesn't lose data or break layout
+    res2 = auto_fix_slide_overflow(res["spec"])
+    assert res2["spec"].layout_id == "split_media_text"
+    assert len(res2["spec"].slots.bullets) == 6
+
+    # 3. Large table flags split_suggested without dropping any rows
+    big_table = TemplateSlideSpec(
+        layout_id="comparison_table",
+        header=TemplateHeader(title="大表格"),
+        slots=TemplateSlots(
+            table=TemplateTableData(headers=[], rows=[[f"r{i}c1", f"r{i}c2"] for i in range(9)])
+        ),
+    )
+    tbl_res = auto_fix_slide_overflow(big_table)
+    assert tbl_res["split_suggested"] is True
+    assert len(tbl_res["spec"].slots.table.rows) == 9
+    assert tbl_res["spec"].slots.table.headers == ["列 1", "列 2"]
+
+    # 4. API endpoint round-trip
+    settings = EngineSettings(gemini_api_key="test-key", data_dir=tmp_path, stagger_seconds=0.0)
+    store = ProjectStore(tmp_path)
+    client = TestClient(create_app(settings_override=settings))
+    proj = Project(
+        name="QA自动修复测试",
+        pages=[
+            SlideCard(title="超挤页", template_spec=overcrowded.model_dump()),
+            SlideCard(title="健康页", content="- 要点一\n- 要点二"),
+        ],
+    )
+    store.save_project(proj)
+    r = client.post(f"/api/projects/{proj.id}/template-auto-fix")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["fixed_pages"] >= 1
+    assert body["warnings_after"] < body["warnings_before"]

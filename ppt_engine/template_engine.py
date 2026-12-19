@@ -251,28 +251,149 @@ def _fit_font_pt(
     return round(max(min_pt, pt), 1)
 
 
-def audit_template_spec(spec: TemplateSlideSpec) -> list[str]:
-    """Return lightweight warnings about overly dense copy or missing slots."""
+def _contrast_ratio(hex_a: str, hex_b: str) -> float:
+    la = _luminance(hex_a)
+    lb = _luminance(hex_b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def audit_template_spec(
+    spec: TemplateSlideSpec,
+    palette: Optional[ColorPalette] = None,
+) -> list[str]:
+    """Return deterministic warnings about layout overflow, table density, missing media, and contrast."""
     warnings: list[str] = []
-    if len(spec.header.title.strip()) > 36:
-        warnings.append("标题超过 36 字，建议精简为一句结论型标题。")
+    title_text = spec.header.title.strip()
+    if len(title_text) > 36:
+        warnings.append(f"标题超过 36 字（当前 {len(title_text)} 字），建议精简为一句结论型标题。")
     if spec.layout_id == "kpi_cards_3" and len(spec.slots.cards) > 4:
-        warnings.append("KPI 卡片超过 4 张，建议精简或拆分页面。")
+        warnings.append(f"KPI 卡片超过 4 张（当前 {len(spec.slots.cards)} 张），建议精简或切换宽松版式。")
     if spec.layout_id == "process_timeline" and len(spec.slots.steps) > 5:
-        warnings.append("流程步骤超过 5 步，建议合并关键阶段。")
+        warnings.append(f"流程步骤超过 5 步（当前 {len(spec.slots.steps)} 步），建议合并关键阶段或切换要点列表。")
+    if spec.layout_id == "toc_grid" and len(spec.slots.steps) > 6:
+        warnings.append(f"目录项超过 6 项（当前 {len(spec.slots.steps)} 项），建议合并章节。")
     if spec.layout_id == "comparison_table":
         if not spec.slots.table.headers:
             warnings.append("对比表缺少表头字段。")
         elif len(spec.slots.table.headers) > 6:
-            warnings.append("表格列数超过 6 列，窄屏可能显得拥挤。")
+            warnings.append(f"表格列数超过 6 列（当前 {len(spec.slots.table.headers)} 列），窄屏可能显得拥挤。")
         if len(spec.slots.table.rows) > 7:
-            warnings.append("表格行数超过 7 行，建议拆分为两页。")
-    total_chars = sum(len(b) for b in spec.slots.bullets) + sum(
-        len(c.metric) + len(c.label) + len(c.detail) for c in spec.slots.cards
+            warnings.append(f"表格行数超过 7 行（当前 {len(spec.slots.table.rows)} 行），建议拆分为两页。")
+    if spec.slots.illustration.enabled:
+        ap = spec.slots.illustration.asset_path
+        if not ap or not Path(ap).is_file():
+            warnings.append("插画槽位已启用但素材文件缺失，导出时将自动折叠为全宽排版。")
+    if palette is not None:
+        tokens = resolve_theme_tokens(palette)
+        ratio = _contrast_ratio(tokens["main"], tokens["bg"])
+        if ratio < 2.2:
+            warnings.append(f"主题主色与背景对比度偏低（{ratio:.2f}:1），建议调整配色提高可读性。")
+    total_chars = (
+        sum(len(b) for b in spec.slots.bullets)
+        + sum(len(c.metric) + len(c.label) + len(c.detail) for c in spec.slots.cards)
+        + sum(len(s.title) + len(s.detail) for s in spec.slots.steps)
     )
     if total_chars > 360:
         warnings.append(f"本页文本密度较高（{total_chars} 字），已启用自动缩字号。")
     return warnings
+
+
+def auto_fix_slide_overflow(
+    spec: TemplateSlideSpec,
+    palette: Optional[ColorPalette] = None,
+) -> dict[str, Any]:
+    """Deterministic, 0-Token QA auto-fix loop: audit -> repair -> re-audit.
+
+    Safe & idempotent: never deletes user table rows; instead widens crowded layouts,
+    collapses missing illustration slots, moves overflowing title tail into subtitle,
+    and flags pages that genuinely need splitting into two slides.
+    """
+    before_warnings = audit_template_spec(spec, palette=palette)
+    fixed = spec.model_copy(deep=True)
+    actions: list[str] = []
+    split_suggested = False
+
+    # 1. Disable broken/missing illustration slot so layout widens cleanly
+    if fixed.slots.illustration.enabled:
+        ap = fixed.slots.illustration.asset_path
+        if not ap or not Path(ap).is_file():
+            fixed.slots.illustration.enabled = False
+            fixed.slots.illustration.asset_path = None
+            fixed.slots.illustration.asset_url = None
+            actions.append("已自动折叠缺失的插画槽位，切换为全宽排版")
+
+    # 2. Switch overcrowded KPI cards (>4) -> full-width split_media_text bullets
+    if fixed.layout_id == "kpi_cards_3" and len(fixed.slots.cards) > 4:
+        bullets = [
+            f"{c.metric} {c.label}：{c.detail}".strip(" ：")
+            for c in fixed.slots.cards
+            if (c.metric or c.label or c.detail)
+        ]
+        fixed.layout_id = "split_media_text"
+        fixed.slots.bullets = bullets
+        fixed.slots.illustration.enabled = False
+        actions.append(f"KPI 卡片达 {len(fixed.slots.cards)} 张，已自动切换为宽松全宽要点版式")
+        if len(bullets) > 6:
+            split_suggested = True
+
+    # 3. Switch overcrowded timeline steps (>5) -> full-width split_media_text bullets
+    if fixed.layout_id == "process_timeline" and len(fixed.slots.steps) > 5:
+        bullets = [
+            f"{s.step or f'{i + 1:02d}'} {s.title}：{s.detail}".strip(" ：")
+            for i, s in enumerate(fixed.slots.steps)
+        ]
+        fixed.layout_id = "split_media_text"
+        fixed.slots.bullets = bullets
+        fixed.slots.illustration.enabled = False
+        actions.append(f"流程节点达 {len(fixed.slots.steps)} 步，已自动切换为宽松全宽要点版式")
+        if len(bullets) > 6:
+            split_suggested = True
+
+    # 4. Overlong title (>36 chars): split trailing clause into subtitle cleanly (no content lost)
+    title_text = fixed.header.title.strip()
+    if len(title_text) > 36:
+        split_at = -1
+        for sep in ("——", "：", ":", "，", "；", "｜", "|", " "):
+            idx = title_text.find(sep, 16, 36)
+            if idx != -1:
+                split_at = idx
+                sep_len = len(sep)
+                break
+        if split_at != -1:
+            head = title_text[:split_at].strip()
+            tail = title_text[split_at + sep_len :].strip()
+            if head and tail:
+                fixed.header.title = head
+                fixed.header.subtitle = f"{tail}；{fixed.header.subtitle}".strip("； ") if fixed.header.subtitle else tail
+                actions.append("标题超过 36 字，已将后半句无损下移至副标题")
+
+    # 5. Table density check: never drop data, flag split_suggested so user decides
+    if fixed.layout_id == "comparison_table":
+        if not fixed.slots.table.headers and fixed.slots.table.rows:
+            n_cols = max(len(r) for r in fixed.slots.table.rows)
+            fixed.slots.table.headers = [f"列 {i + 1}" for i in range(n_cols)]
+            actions.append("对比表缺少表头，已自动补齐默认列标题")
+        if len(fixed.slots.table.rows) > 7 or len(fixed.slots.table.headers) > 6:
+            split_suggested = True
+            actions.append("表格行列较多，已启用紧凑字号（>=11pt），建议拆分为两页")
+
+    # 6. Check high text density for split suggestion
+    if fixed.layout_id == "toc_grid" and len(fixed.slots.steps) > 6:
+        split_suggested = True
+
+    after_warnings = audit_template_spec(fixed, palette=palette)
+    if any("文本密度较高" in w for w in after_warnings):
+        split_suggested = True
+
+    return {
+        "spec": fixed,
+        "before_warnings": before_warnings,
+        "after_warnings": after_warnings,
+        "actions_applied": actions,
+        "split_suggested": split_suggested,
+        "fixed": len(actions) > 0,
+    }
 
 
 # ---------------------------------------------------------------------------

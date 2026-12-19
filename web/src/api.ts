@@ -408,6 +408,29 @@ export const api = {
       }
     ),
 
+  autoFixTemplates: (projectId: string) =>
+    request<{
+      project: Project;
+      fixed_pages: number;
+      split_suggested_pages: number;
+      warnings_before: number;
+      warnings_after: number;
+      pages: {
+        page_id: string;
+        page_num: number;
+        title: string;
+        before_count: number;
+        after_count: number;
+        before_warnings: string[];
+        after_warnings: string[];
+        actions_applied: string[];
+        split_suggested: boolean;
+        fixed: boolean;
+      }[];
+    }>(`/api/projects/${projectId}/template-auto-fix`, {
+      method: "POST",
+    }),
+
   reconstructLayer: (projectId: string, pageId: string, extraHint = "") =>
     request<Project>(`/api/projects/${projectId}/pages/${pageId}/reconstruct-layer`, {
       method: "POST",

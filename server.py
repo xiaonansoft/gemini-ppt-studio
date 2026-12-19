@@ -1406,11 +1406,62 @@ def create_app(
         slide_obj = next(p for p in updated.pages if p.id == page_id)
         from ppt_engine.template_engine import TemplateSlideSpec
 
-        warnings = audit_template_spec(TemplateSlideSpec.model_validate(slide_obj.template_spec))
+        warnings = audit_template_spec(
+            TemplateSlideSpec.model_validate(slide_obj.template_spec),
+            palette=updated.options.color_palette,
+        )
         return {
             "project": _serialize_project(updated, store),
             "template_spec": slide_obj.template_spec,
             "warnings": warnings,
+        }
+
+    @app.post("/api/projects/{project_id}/template-auto-fix")
+    def auto_fix_project_templates(project_id: str) -> dict[str, Any]:
+        """Run deterministic QA audit + auto-fix loop across all slides (0 Token)."""
+        from ppt_engine.template_engine import (
+            TemplateSlideSpec,
+            auto_fix_slide_overflow,
+            infer_template_spec_from_slide,
+        )
+
+        report_pages: list[dict[str, Any]] = []
+
+        def _mut(proj: Project) -> Project:
+            pal = proj.options.color_palette
+            for idx, slide in enumerate(proj.pages):
+                if slide.template_spec:
+                    spec = TemplateSlideSpec.model_validate(slide.template_spec)
+                else:
+                    spec = infer_template_spec_from_slide(slide, page_index=idx)
+                res = auto_fix_slide_overflow(spec, palette=pal)
+                slide.template_spec = res["spec"].model_dump()
+                report_pages.append(
+                    {
+                        "page_id": slide.id,
+                        "page_num": idx + 1,
+                        "title": res["spec"].header.title,
+                        "before_count": len(res["before_warnings"]),
+                        "after_count": len(res["after_warnings"]),
+                        "before_warnings": res["before_warnings"],
+                        "after_warnings": res["after_warnings"],
+                        "actions_applied": res["actions_applied"],
+                        "split_suggested": res["split_suggested"],
+                        "fixed": res["fixed"],
+                    }
+                )
+            return proj
+
+        updated = store.mutate_project(project_id, _mut)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        return {
+            "project": _serialize_project(updated, store),
+            "fixed_pages": sum(1 for r in report_pages if r["fixed"]),
+            "split_suggested_pages": sum(1 for r in report_pages if r["split_suggested"]),
+            "warnings_before": sum(r["before_count"] for r in report_pages),
+            "warnings_after": sum(r["after_count"] for r in report_pages),
+            "pages": report_pages,
         }
 
     @app.patch("/api/projects/{project_id}/pages/{page_id}/template-spec")
