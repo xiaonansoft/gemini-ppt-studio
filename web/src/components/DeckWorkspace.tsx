@@ -1,69 +1,84 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Anchor,
+  Archive,
   ArrowDown,
   ArrowUp,
+  Boxes,
+  Calculator,
+  Check,
   ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
   Download,
+  Eye,
   FileDown,
+  FileText,
+  GripVertical,
   Image as ImageIcon,
   ImagePlus,
   Layers,
   Loader2,
+  MessageSquare,
+  Mic,
+  Package,
   Palette,
   Play,
   Plus,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
   Wand2,
   X,
-  Boxes,
 } from "lucide-react";
 import { api } from "../api";
+import { apiV2 } from "../api_v2";
+import { useJobStream } from "../hooks/useJobStream";
 import type {
   ColorPalette,
   ConcreteRenderMode,
   DeckOptions,
+  ExportHistoryItem,
   JobState,
   MetaPayload,
   PageRole,
   Project,
   RenderMode,
   SlideCard,
+  TrialDraft,
 } from "../types";
+import type { CostEstimate, DeckQAReport } from "../types_v2";
+import { BrandKitModal } from "./BrandKitModal";
 import { ColorStudioModal } from "./ColorStudioModal";
+import { ReviewShareModal } from "./ReviewShareModal";
 import { SlideStudioModal } from "./SlideStudioModal";
 
 const RENDER_MODE_LABELS: Record<RenderMode, string> = {
-  auto: "自动 (海报整图)",
+  auto: "智能路由（推荐 · 自动选最优分层）",
   vector_svg: "🔷 100% 原生矢量形状 (SVG)",
   hybrid_layered: "🧩 原生表格卡片 + 透明插画",
-  raster_editable: "🖼️ 海报整图 + 无痕擦字",
+  raster_editable: "🖼️ 高视觉海报 + 无痕抠字",
 };
 
 const REC_BADGE_META: Record<ConcreteRenderMode, { label: string; cls: string }> = {
   vector_svg: {
-    label: "AI推荐：100%原生矢量形状",
+    label: "自动路由：原生矢量/表格",
     cls: "bg-indigo-50 text-indigo-700 border-indigo-200",
   },
   hybrid_layered: {
-    label: "AI推荐：原生表格+透明RGBA插画",
+    label: "自动路由：分层卡片+透明插画",
     cls: "bg-violet-50 text-violet-700 border-violet-200",
   },
   raster_editable: {
-    label: "AI推荐：高视觉海报底图",
+    label: "自动路由：高视觉海报+抠字",
     cls: "bg-amber-50 text-amber-700 border-amber-200",
   },
 };
-
-interface Props {
-  project: Project;
-  meta: MetaPayload;
-  onProjectUpdated: (proj: Project) => void;
-  onNotify: (msg: string, isError?: boolean) => void;
-}
 
 const ROLE_COLORS: Record<PageRole, string> = {
   封面页: "bg-indigo-50 text-indigo-700 border-indigo-200",
@@ -73,49 +88,123 @@ const ROLE_COLORS: Record<PageRole, string> = {
   结束页: "bg-emerald-50 text-emerald-700 border-emerald-200",
 };
 
+interface Props {
+  project: Project;
+  meta: MetaPayload;
+  onProjectUpdated: (proj: Project) => void;
+  onProjectImported?: (proj: Project) => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const DeckWorkspace: React.FC<Props> = ({
   project,
   meta,
   onProjectUpdated,
+  onProjectImported,
   onNotify,
 }) => {
-  const [activeJob, setActiveJob] = useState<JobState | null>(null);
-  const [colorModalOpen, setColorModalOpen] = useState(false);
+  // Legacy poll fallback + SSE stream unified state
+  const [fallbackJob, setFallbackJob] = useState<JobState | null>(null);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  // Non-destructive trial draft state (test style/aspect/brand on 2 pages before saving)
+  const [trialDraftOptions, setTrialDraftOptions] = useState<Partial<DeckOptions>>({});
+  const [trialBrandKitId, setTrialBrandKitId] = useState<string | null | undefined>(undefined);
+  const [trialColorPalette, setTrialColorPalette] = useState<ColorPalette | null>(null);
+  const [trialUseSmartColor, setTrialUseSmartColor] = useState<boolean | null>(null);
+  const [trialPageIds, setTrialPageIds] = useState<string[]>([]);
+  const [trialRunning, setTrialRunning] = useState(false);
+  const [trialApplyingId, setTrialApplyingId] = useState<string | null>(null);
+  const [trialColorModalOpen, setTrialColorModalOpen] = useState(false);
+  const [trialPreviewDraft, setTrialPreviewDraft] = useState<TrialDraft | null>(null);
+  const [trialComparePageId, setTrialComparePageId] = useState<string | null>(null);
+  const [brandKitOpen, setBrandKitOpen] = useState(false);
   const [studioPageId, setStudioPageId] = useState<string | null>(null);
+  const [studioSeedInstruction, setStudioSeedInstruction] = useState<string>("");
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewInitialPageId, setReviewInitialPageId] = useState<string | null>(null);
+
   const [styleUploading, setStyleUploading] = useState(false);
   const [bgUploading, setBgUploading] = useState(false);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportDrawerOpen, setExportDrawerOpen] = useState(false);
+  const [exportHistory, setExportHistory] = useState<ExportHistoryItem[]>([]);
   const [useAiInpaint, setUseAiInpaint] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+
+  const [estimate, setEstimate] = useState<CostEstimate | null>(null);
+  const [qaResult, setQaResult] = useState<{ report: DeckQAReport; contact_sheet_url: string | null } | null>(null);
+  const [qaLoading, setQaLoading] = useState(false);
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
+  const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
 
   const styleRef = useRef<HTMLInputElement>(null);
   const bgRef = useRef<HTMLInputElement>(null);
 
-  // Re-attach to any running backend job when opening/refreshing a project (and clear stale job from previous project)
-  useEffect(() => {
-    let cancelled = false;
-    setActiveJob(null);
+  const loadExportHistory = () => {
     api
-      .getActiveJob(project.id)
-      .then((res) => {
-        if (!cancelled) {
-          setActiveJob(res.job || null);
-        }
-      })
+      .listExports(project.id)
+      .then((res) => setExportHistory(res.items || []))
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+  };
+
+  // Auto-open review modal if URL has ?review=<project.id>
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("review") === project.id) {
+      setReviewOpen(true);
+    }
   }, [project.id]);
 
-  // Poll active background job (generation or export)
+  // SSE Job Stream (v0.4 native real-time progress + refresh recovery + failed-page retry)
+  const {
+    activeJob: sseJob,
+    stageLabel,
+    subscribe: subscribeJobStream,
+    clearJob: clearSseJob,
+  } = useJobStream({
+    projectId: project.id,
+    onProgress: (evt) => {
+      if (evt.kind === "generate") {
+        api.getProject(project.id).then(onProjectUpdated).catch(() => {});
+      }
+    },
+    onFinished: (evt) => {
+      setFallbackJob(null);
+      api.getProject(project.id).then(onProjectUpdated).catch(() => {});
+      if (evt.status === "completed") {
+        if (evt.kind === "export" && evt.result?.download_url) {
+          onNotify(`导出成功：${evt.result.filename}`);
+          loadExportHistory();
+          const a = document.createElement("a");
+          a.href = evt.result.download_url;
+          a.download = evt.result.filename || "export.pptx";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } else if (evt.kind === "generate") {
+          onNotify("幻灯片生成完成！");
+        }
+      } else if (evt.status === "partial") {
+        onNotify(`部分页面生成失败（${evt.failed_page_ids.length} 页），可点击「仅重试失败页」`, true);
+      } else if (evt.status === "failed") {
+        onNotify(evt.error || evt.message || "任务执行失败", true);
+      }
+    },
+  });
+
+  // Fallback polling only if SSE isn't connected yet
   useEffect(() => {
-    if (!activeJob || activeJob.status === "completed" || activeJob.status === "failed") {
-      return;
-    }
+    if (!fallbackJob || sseJob) return;
+    if (fallbackJob.status === "completed" || fallbackJob.status === "failed") return;
     const timer = window.setInterval(async () => {
       try {
-        const latest = await api.getJob(activeJob.id);
-        setActiveJob(latest);
+        const latest = await api.getJob(fallbackJob.id);
+        setFallbackJob(latest);
         if (latest.kind === "generate") {
           const fresh = await api.getProject(project.id);
           onProjectUpdated(fresh);
@@ -124,6 +213,7 @@ export const DeckWorkspace: React.FC<Props> = ({
           window.clearInterval(timer);
           if (latest.kind === "export" && latest.result?.download_url) {
             onNotify(`导出成功：${latest.result.filename}`);
+            loadExportHistory();
             const a = document.createElement("a");
             a.href = latest.result.download_url;
             a.download = latest.result.filename || "export.pptx";
@@ -131,33 +221,44 @@ export const DeckWorkspace: React.FC<Props> = ({
             a.click();
             a.remove();
           } else if (latest.kind === "generate") {
-            onNotify("成套幻灯片生成完成！");
+            onNotify("幻灯片生成完成！");
           }
         } else if (latest.status === "failed") {
           window.clearInterval(timer);
           onNotify(latest.error || "任务执行失败", true);
         }
       } catch {
-        // Keep polling on transient error
+        // transient
       }
-    }, 1500);
+    }, 1800);
     return () => window.clearInterval(timer);
-  }, [activeJob?.id, activeJob?.status, project.id]);
+  }, [fallbackJob, sseJob, project.id]);
 
-  const updateOptions = async (patch: Partial<DeckOptions>) => {
-    try {
-      const updated = await api.patchProject(project.id, {
-        options: { ...project.options, ...patch },
-      });
-      onProjectUpdated(updated);
-    } catch (e: any) {
-      onNotify(e.message || "更新参数失败", true);
-    }
-  };
+  useEffect(() => {
+    if (exportDrawerOpen) loadExportHistory();
+  }, [exportDrawerOpen, project.id]);
 
-  const handleApplyColor = async (useSmartColor: boolean, colorPalette: ColorPalette) => {
-    await updateOptions({ use_smart_color: useSmartColor, color_palette: colorPalette });
-    onNotify("全局配色基因已更新");
+  const runningJobId = sseJob?.status === "running" || sseJob?.status === "queued"
+    ? sseJob.job_id
+    : fallbackJob?.status === "running" || fallbackJob?.status === "queued"
+      ? fallbackJob.id
+      : null;
+  const isJobRunning = Boolean(runningJobId);
+  const displayJobKind = sseJob?.kind || fallbackJob?.kind || "";
+  const displayJobMsg = sseJob?.message || fallbackJob?.message || "";
+  const displayJobDone = sseJob ? sseJob.done : fallbackJob?.done || 0;
+  const displayJobTotal = sseJob ? sseJob.total : fallbackJob?.total || 1;
+  const errorPageIdSet = new Set(
+    project.pages.filter((p) => p.status === "error" || !!p.error).map((p) => p.id)
+  );
+  const failedPageIds = sseJob?.failed_page_ids?.length
+    ? sseJob.failed_page_ids.filter((id) => errorPageIdSet.has(id))
+    : Array.from(errorPageIdSet);
+
+  const attachJob = (job: JobState) => {
+    clearSseJob();
+    setFallbackJob(job);
+    subscribeJobStream(job.id);
   };
 
   const handleStyleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -203,84 +304,235 @@ export const DeckWorkspace: React.FC<Props> = ({
     }
   };
 
+  // Effective candidate options assembled from local trial overrides + saved project options
+  const candidateTrialOptions = (): DeckOptions => ({
+    ...project.options,
+    ...trialDraftOptions,
+    ...(trialColorPalette
+      ? { color_palette: trialColorPalette, use_smart_color: trialUseSmartColor ?? false }
+      : trialUseSmartColor !== null
+        ? { use_smart_color: trialUseSmartColor }
+        : {}),
+  });
+  const candidateBrandKitId =
+    trialBrandKitId !== undefined ? (trialBrandKitId || null) : (project.brand_kit_id || null);
+  const hasUnsavedStyleChanges =
+    Object.keys(trialDraftOptions).filter((k) => k !== "color_palette" && k !== "use_smart_color").length > 0 ||
+    trialColorPalette !== null ||
+    trialUseSmartColor !== null ||
+    trialBrandKitId !== undefined;
+
+  const persistCurrentAppearance = async (): Promise<boolean> => {
+    if (!hasUnsavedStyleChanges) return true;
+    try {
+      const opts = candidateTrialOptions();
+      // Apply BrandKit first (when newly bound), then patch explicit option overrides so overrides win!
+      if (trialBrandKitId !== undefined) {
+        if (candidateBrandKitId && candidateBrandKitId !== project.brand_kit_id) {
+          const withBrand = await apiV2.applyBrandKit(project.id, candidateBrandKitId);
+          onProjectUpdated(withBrand);
+        } else if (!candidateBrandKitId && project.brand_kit_id) {
+          const unbound = await api.patchProject(project.id, { brand_kit_id: null });
+          onProjectUpdated(unbound);
+        }
+      }
+      const updated = await api.patchProject(project.id, { options: opts });
+      onProjectUpdated(updated);
+      setTrialDraftOptions({});
+      setTrialBrandKitId(undefined);
+      setTrialColorPalette(null);
+      setTrialUseSmartColor(null);
+      return true;
+    } catch (err: any) {
+      onNotify(err.message || "保存外观配置失败", true);
+      return false;
+    }
+  };
+
+  const handleRunTrialDraft = async () => {
+    if (trialRunning) return;
+    setTrialRunning(true);
+    try {
+      const opts = candidateTrialOptions();
+      const res = await api.createTrialDraft(project.id, {
+        page_ids: trialPageIds.length > 0 ? trialPageIds : undefined,
+        options: opts,
+        brand_kit_id: candidateBrandKitId,
+      });
+      onProjectUpdated(res.project);
+      setTrialPreviewDraft(res.draft);
+      const firstDraftPage = (res.draft?.page_ids || [])[0] || null;
+      setTrialComparePageId(firstDraftPage);
+      const imgCount = Object.keys(res.draft?.images || {}).length;
+      if (imgCount === 0) {
+        const firstErr = (res.draft?.summary?.pages || []).find((p: any) => p.error)?.error;
+        onNotify(firstErr ? `试跑未生成效果图：${firstErr}` : "试跑未能生成有效效果图，请检查配置后重试", true);
+      } else {
+        onNotify(`试跑草稿生成 ${imgCount} 张效果图（尚未保存到正式项目），请对比预览`);
+      }
+    } catch (err: any) {
+      onNotify(err.message || "试跑草稿生成失败", true);
+    } finally {
+      setTrialRunning(false);
+    }
+  };
+
+  const handleApplyTrialDraft = async (draft: TrialDraft) => {
+    setTrialApplyingId(draft.id);
+    try {
+      const updated = await api.applyTrialDraft(project.id, draft.id, draft.page_ids);
+      onProjectUpdated(updated);
+      // Clear local overrides because they are now saved into project options
+      setTrialDraftOptions({});
+      setTrialBrandKitId(undefined);
+      setTrialColorPalette(null);
+      setTrialUseSmartColor(null);
+      setTrialPreviewDraft(null);
+      setTrialComparePageId(null);
+      onNotify(`已将试跑效果图保存为正式画面，并更新项目外观配置！可继续在此调整再试跑，或点击顶部「全部重新生成」`);
+    } catch (err: any) {
+      onNotify(err.message || "应用试跑草稿失败", true);
+    } finally {
+      setTrialApplyingId(null);
+    }
+  };
+
+  const handleDiscardAllOverrides = () => {
+    setTrialDraftOptions({});
+    setTrialBrandKitId(undefined);
+    setTrialColorPalette(null);
+    setTrialUseSmartColor(null);
+    setTrialPreviewDraft(null);
+    setTrialComparePageId(null);
+    onNotify("已放弃未保存的外观调整");
+  };
+
+  const handleRevertSavedOptions = async () => {
+    try {
+      const updated = await api.revertSavedOptions(project.id);
+      onProjectUpdated(updated);
+      onNotify("已撤回上一步保存的外观配置");
+    } catch (err: any) {
+      onNotify(err.message || "撤回失败", true);
+    }
+  };
+
   const handleGenerate = async (pageIds?: string[], regenerateExisting = false) => {
     try {
       const job = await api.startGenerate(project.id, {
         page_ids: pageIds,
         regenerate_existing: regenerateExisting,
       });
-      setActiveJob(job);
+      attachJob(job);
     } catch (err: any) {
       onNotify(err.message || "启动生成失败", true);
     }
   };
 
+  const handleGenerateAllWithCurrent = async () => {
+    const ok = await persistCurrentAppearance();
+    if (!ok) return;
+    setTrialPreviewDraft(null);
+    setTrialComparePageId(null);
+    setAppearanceOpen(false);
+    await handleGenerate(undefined, true);
+  };
+
+  const handleRunAnchorPilot = async () => {
+    if (!project.pages.length) return;
+    const cover = project.pages[0]?.id;
+    const body =
+      project.pages.find((p, i) => i > 0 && p.page_role !== "目录页" && p.page_role !== "章节过渡页")?.id ||
+      project.pages[1]?.id;
+    const pilotIds = [cover, body].filter(Boolean) as string[];
+    onNotify(`开始试跑 ${pilotIds.length} 页锚点样张（确认画风后一键锁定再批量生成其余页）…`);
+    await handleGenerate(pilotIds, true);
+  };
+
+  const handleToggleAnchorLock = async () => {
+    try {
+      const nextLocked = !project.anchor_locked;
+      // Pass empty array when locking so backend auto-picks valid generated anchor pages (filtering out deleted IDs)
+      const updated = await apiV2.setAnchorLock(project.id, [], nextLocked);
+      onProjectUpdated(updated);
+      onNotify(
+        nextLocked
+          ? "视觉锚点已真锁定！后续生成的所有页面将自动对齐锚点页网格与风格"
+          : "已解锁视觉锚点"
+      );
+    } catch (err: any) {
+      onNotify(err.message || "锚点设置失败", true);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    try {
+      const job = await apiV2.retryFailedPages(project.id, {
+        job_id: sseJob?.job_id,
+        page_ids: failedPageIds,
+      });
+      attachJob(job);
+      onNotify(`正在重试 ${failedPageIds.length} 页失败任务…`);
+    } catch (err: any) {
+      onNotify(err.message || "重试失败", true);
+    }
+  };
+
+  const handleRunQA = async () => {
+    setQaLoading(true);
+    try {
+      const res = await apiV2.runDeckQA(project.id);
+      setQaResult(res);
+      const fresh = await api.getProject(project.id);
+      onProjectUpdated(fresh);
+      onNotify(`全套视觉体检完成：${res.report.overall_score}/100 分（发现 ${res.report.issues.length} 处优化点）`);
+    } catch (err: any) {
+      onNotify(err.message || "视觉体检失败", true);
+    } finally {
+      setQaLoading(false);
+    }
+  };
+
+  const handleLoadEstimate = async () => {
+    try {
+      const res = await apiV2.estimateCost(project.id, [], "draft");
+      setEstimate(res);
+    } catch (err: any) {
+      onNotify(err.message || "预估失败", true);
+    }
+  };
+
   const handleExport = async (
-    mode: "native_layered_pptx" | "editable_pptx" | "reconstruct_pptx" | "image_pptx" | "pdf",
+    mode: "native_layered_pptx" | "editable_pptx" | "native_restyle_pptx" | "poster_layer_pptx" | "reconstruct_pptx" | "template_pptx" | "image_pptx" | "pdf" | "delivery_pack",
     pageIds?: string[]
   ) => {
-    setExportMenuOpen(false);
+    setExportDrawerOpen(false);
     try {
       const job = await api.startExport(project.id, {
         mode,
         page_ids: pageIds,
         use_ai_inpaint: useAiInpaint,
       });
-      setActiveJob(job);
+      attachJob(job);
     } catch (err: any) {
       onNotify(err.message || "启动导出失败", true);
     }
   };
 
-  const [reconstructingIds, setReconstructingIds] = useState<string[]>([]);
-
-  const handleReconstructAll = async () => {
-    if (isJobRunning) return;
-    const ids = project.pages
-      .filter((p) => p.generated_image_url && !p.reconstruct_spec)
-      .map((p) => p.id);
-    if (ids.length === 0) {
-      onNotify("所有已生成页面都已完成逆向重建");
-      return;
-    }
-    setReconstructingIds(ids);
+  const handleImportBundle = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
     try {
-      for (let i = 0; i < ids.length; i++) {
-        onNotify(`正在逆向重建第 ${i + 1}/${ids.length} 页（拆解原生形状与文本框）…`);
-        const updated = await api.reconstructLayer(project.id, ids[i]);
-        onProjectUpdated(updated);
+      const proj = await apiV2.importProjectBundle(f);
+      if (onProjectImported) {
+        onProjectImported(proj);
+      } else {
+        onProjectUpdated(proj);
       }
-      onNotify(`逆向重建完成：${ids.length} 页已变为 100% 原生可编辑 PPT 元素`);
+      onNotify(`已导入工程包：${proj.name || proj.id}`);
     } catch (err: any) {
-      onNotify(err.message || "逆向重建失败", true);
-    } finally {
-      setReconstructingIds([]);
-    }
-  };
-
-  const handleReconstructOne = async (pageId: string) => {
-    setReconstructingIds((prev) => [...prev, pageId]);
-    try {
-      const updated = await api.reconstructLayer(project.id, pageId);
-      onProjectUpdated(updated);
-      onNotify("本页已逆向重建为原生可编辑元素");
-    } catch (err: any) {
-      onNotify(err.message || "逆向重建失败", true);
-    } finally {
-      setReconstructingIds((prev) => prev.filter((x) => x !== pageId));
-    }
-  };
-
-  const handleApplyAiLayerModes = async () => {
-    try {
-      const updated = await api.applyLayerModes(project.id);
-      onProjectUpdated(updated);
-      const vec = updated.pages.filter((p) => p.render_mode === "vector_svg").length;
-      const hyb = updated.pages.filter((p) => p.render_mode === "hybrid_layered").length;
-      const ras = updated.pages.filter((p) => p.render_mode === "raster_editable").length;
-      onNotify(`已套用 AI 智能分层方案：${vec} 页 100%原生矢量 · ${hyb} 页 原生表格+透明插画 · ${ras} 页 海报整图`);
-    } catch (err: any) {
-      onNotify(err.message || "套用分层方案失败", true);
+      onNotify(err.message || "导入工程包失败", true);
     }
   };
 
@@ -292,6 +544,7 @@ export const DeckWorkspace: React.FC<Props> = ({
       title?: string;
       content?: string;
       custom_prompt?: string;
+      speaker_notes?: string;
       transparent_asset_prompt?: string;
       clear_generated?: boolean;
     }
@@ -309,40 +562,106 @@ export const DeckWorkspace: React.FC<Props> = ({
     if (target < 0 || target >= project.pages.length) return;
     const ids = project.pages.map((p) => p.id);
     [ids[idx], ids[target]] = [ids[target], ids[idx]];
-    const updated = await api.reorderPages(project.id, ids);
-    onProjectUpdated(updated);
+    try {
+      const updated = await api.reorderPages(project.id, ids);
+      onProjectUpdated(updated);
+    } catch (err: any) {
+      onNotify(err.message || "调整页序失败", true);
+    }
+  };
+
+  const handleDropReorder = async (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const ids = project.pages.map((p) => p.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, sourceId);
+    try {
+      const updated = await api.reorderPages(project.id, ids);
+      onProjectUpdated(updated);
+    } catch (err: any) {
+      onNotify(err.message || "调整页序失败", true);
+    }
+  };
+
+  const handleDuplicatePage = async (pageId: string) => {
+    try {
+      const updated = await apiV2.duplicatePage(project.id, pageId);
+      onProjectUpdated(updated);
+      onNotify("已复制本页并插入下方");
+    } catch (err: any) {
+      onNotify(err.message || "复制失败", true);
+    }
+  };
+
+  const handleInsertPageAfter = async (afterPageId: string) => {
+    try {
+      const updated = await apiV2.insertPage(project.id, {
+        after_page_id: afterPageId,
+        page_role: "正文页",
+        title: "新增页面",
+        content: "",
+      });
+      onProjectUpdated(updated);
+      onNotify("已在下方插入新页");
+    } catch (err: any) {
+      onNotify(err.message || "插入页面失败", true);
+    }
   };
 
   const handleDeletePage = async (pageId: string) => {
-    const updated = await api.deletePage(project.id, pageId);
-    onProjectUpdated(updated);
+    try {
+      const updated = await api.deletePage(project.id, pageId);
+      onProjectUpdated(updated);
+    } catch (err: any) {
+      onNotify(err.message || "删除页面失败", true);
+    }
   };
 
   const handleAddPage = async () => {
-    const updated = await api.addPage(project.id, {
-      type: "text",
-      page_role: "正文页",
-      title: `新页面 ${project.pages.length + 1}`,
-      content: "",
-    });
-    onProjectUpdated(updated);
+    try {
+      const updated = await api.addPage(project.id, {
+        type: "text",
+        page_role: "正文页",
+        title: `新页面 ${project.pages.length + 1}`,
+        content: "",
+      });
+      onProjectUpdated(updated);
+    } catch (err: any) {
+      onNotify(err.message || "新增页面失败", true);
+    }
   };
 
   const generatedCount = project.pages.filter((p) => !!p.generated_image_url).length;
-  const nativeLayeredReadyCount = project.pages.filter((p) => !!p.svg_url || !!p.hybrid_spec).length;
-  const reconstructReadyCount = project.pages.filter((p) => !!p.reconstruct_spec).length;
+  const dirtyCount = project.pages.filter((p) => p.content_dirty && !!p.generated_image_url).length;
   const exportableCount = project.pages.filter(
-    (p) => !!p.generated_image_url || !!p.svg_url || !!p.hybrid_spec || !!p.reconstruct_spec
+    (p) => !!p.generated_image_url || !!p.svg_url || !!p.hybrid_spec
   ).length;
+  const reconstructReadyCount = project.pages.filter(
+    (p) => !!p.generated_image_url || !!p.reconstruct_spec
+  ).length;
+  const hasTextPages = project.pages.some(
+    (p) => Boolean(p.title?.trim() || p.content?.trim() || p.generated_image_url)
+  );
+  const canOpenExport = exportableCount > 0 || reconstructReadyCount > 0 || hasTextPages;
   const pendingCount = project.pages.length - generatedCount;
-  const isJobRunning = activeJob?.status === "running" || activeJob?.status === "queued";
-  const studioSlide = project.pages.find((p) => p.id === studioPageId) || null;
+  const totalQaIssues = project.pages.reduce((acc, p) => acc + (p.qa_warnings?.length || 0), 0);
+  const unresolvedComments = project.pages.reduce(
+    (acc, p) => acc + (p.comments?.filter((c) => !c.resolved).length || 0),
+    0
+  );
+
+  const studioSlideIndex = studioPageId ? project.pages.findIndex((p) => p.id === studioPageId) : -1;
+  const studioSlide = studioSlideIndex >= 0 ? project.pages[studioSlideIndex] : null;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-5 py-6">
-      {/* Top Action & Visual DNA Bar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="mx-auto max-w-7xl space-y-4 px-5 py-5">
+      {/* Slim Top Command Bar (3 Primary Actions + Appearance Summary) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Left: Editable Title + Single-Line Status */}
           <div className="min-w-0 flex-1">
             <input
               key={project.id}
@@ -351,455 +670,1267 @@ export const DeckWorkspace: React.FC<Props> = ({
               onBlur={(e) => {
                 const v = e.target.value.trim();
                 if (v && v !== project.name) {
-                  api.patchProject(project.id, { name: v }).then(onProjectUpdated);
+                  api
+                    .patchProject(project.id, { name: v })
+                    .then(onProjectUpdated)
+                    .catch((err: any) => onNotify(err.message || "重命名项目失败", true));
                 }
               }}
-              className="w-full max-w-xl bg-transparent text-xl font-black tracking-tight text-slate-900 outline-none focus:underline"
+              className="w-full max-w-xl bg-transparent text-lg font-black tracking-tight text-slate-900 outline-none focus:underline"
             />
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
               <span>共 {project.pages.length} 页</span>
               <span>·</span>
-              <span className="font-semibold text-emerald-700">已生成 {generatedCount} 页</span>
-              <span>·</span>
-              <span>画幅 {project.options.aspect_ratio} / {project.options.image_size}</span>
-              {project.options.seed && (
-                <>
-                  <span>·</span>
-                  <span className="font-mono text-[11px] text-slate-400">Seed #{project.options.seed}</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={isJobRunning || project.pages.length === 0}
-              onClick={handleApplyAiLayerModes}
-              title="按每页内容结构自动分配：100%原生矢量形状 / 原生表格+透明RGBA插画 / 高视觉海报"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 text-xs font-bold text-violet-800 shadow-2xs transition hover:bg-violet-100 disabled:opacity-50"
-            >
-              <Layers className="h-3.5 w-3.5 text-violet-600" />
-              套用 AI 分层方案
-            </button>
-
-            <button
-              type="button"
-              disabled={isJobRunning || reconstructingIds.length > 0 || generatedCount === 0}
-              onClick={handleReconstructAll}
-              title="把已生成的效果图逆向拆解为 100% 原生可编辑 PPT 元素（形状/表格/文本框）"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-bold text-sky-800 shadow-2xs transition hover:bg-sky-100 disabled:opacity-50"
-            >
-              {reconstructingIds.length > 0 ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-600" />
-              ) : (
-                <Boxes className="h-3.5 w-3.5 text-sky-600" />
-              )}
-              {reconstructingIds.length > 0
-                ? `逆向重建中 (${reconstructingIds.length})`
-                : `逆向重建原生元素 (${reconstructReadyCount}/${generatedCount})`}
-            </button>
-
-            <button
-              type="button"
-              disabled={isJobRunning || project.pages.length === 0}
-              onClick={() => handleGenerate(undefined, pendingCount === 0)}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {isJobRunning && activeJob?.kind === "generate" ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Play className="h-4 w-4 fill-current" />
-              )}
-              {pendingCount > 0 ? `一键批量生成待生图 (${pendingCount} 页)` : "全部重新生成"}
-            </button>
-
-            {/* One-Click Best Default Export + Dropdown for Other Formats */}
-            <div className="relative inline-flex rounded-xl shadow-sm">
-              <button
-                type="button"
-                disabled={isJobRunning || exportableCount === 0}
-                onClick={() => handleExport("native_layered_pptx")}
-                title="一键导出最优可编辑 PPTX（有分层页自动转原生形状/表格，海报页自动无痕抠字变文本框）"
-                className="inline-flex items-center gap-2 rounded-l-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-45"
-              >
-                <Download className="h-4 w-4" />
-                一键导出可编辑 PPTX
-              </button>
-              <button
-                type="button"
-                disabled={isJobRunning || exportableCount === 0}
-                onClick={() => setExportMenuOpen((v) => !v)}
-                title="更多导出格式（纯图片版 PPTX / PDF / 高级选项）"
-                className="inline-flex items-center rounded-r-xl border-l border-emerald-500/60 bg-emerald-600 px-2.5 py-2.5 text-white transition hover:bg-emerald-700 disabled:opacity-45"
-              >
-                <ChevronDown className="h-4 w-4" />
-              </button>
-
-              {exportMenuOpen && (
-                <div className="absolute right-0 top-full z-30 mt-2 w-84 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
-                  <div className="mb-2 border-b border-slate-100 pb-2 text-xs font-bold text-slate-500">
-                    选择导出格式（共 {exportableCount} 页）
-                  </div>
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleExport("native_layered_pptx")}
-                      className="flex w-full items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-left transition hover:bg-emerald-100/80"
-                    >
-                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                      <div>
-                        <div className="text-xs font-extrabold text-emerald-950">
-                          可编辑 PPTX（默认最优 · 推荐）
-                        </div>
-                        <div className="mt-0.5 text-[11px] leading-snug text-emerald-900/80">
-                          文字和标题全部变成 PPT 文本框可直接改字；分层页自动输出原生表格与形状
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleExport("reconstruct_pptx")}
-                      className="flex w-full items-start gap-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-left transition hover:bg-sky-100/70"
-                    >
-                      <Boxes className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
-                      <div>
-                        <div className="text-xs font-extrabold text-sky-950">
-                          原生重建版 PPTX（100% 完全可编辑 · 效果图拆解）
-                        </div>
-                        <div className="mt-0.5 text-[11px] leading-snug text-sky-900/80">
-                          把整页效果图逆向拆成原生形状 / 表格 / 文本框，每个卡片与数字都能点选改色改字（未重建的页会自动补做）
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleExport("image_pptx")}
-                      className="flex w-full items-start gap-3 rounded-xl border border-slate-200 p-2.5 text-left transition hover:bg-slate-50"
-                    >
-                      <FileDown className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-                      <div>
-                        <div className="text-xs font-bold text-slate-800">
-                          纯图片版 PPTX（大屏播放 100% 零偏差）
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">
-                          每页是一张 2K 超清整图（不可改字），定稿上台放映绝不跑版
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleExport("pdf")}
-                      className="flex w-full items-start gap-3 rounded-xl border border-slate-200 p-2.5 text-left transition hover:bg-slate-50"
-                    >
-                      <FileDown className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-                      <div>
-                        <div className="text-xs font-bold text-slate-800">
-                          高清 PDF 文档
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">
-                          适合微信 / 邮件发给领导审阅或打印存档
-                        </div>
-                      </div>
-                    </button>
-
-                    <label className="mt-1 flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-500">
-                      <input
-                        type="checkbox"
-                        checked={useAiInpaint}
-                        onChange={(e) => setUseAiInpaint(e.target.checked)}
-                        className="mt-0.5 accent-emerald-600"
-                      />
-                      <span>
-                        高级：用 AI 重绘补全擦字后的复杂照片纹理（耗时慢且额外计费，常规纯色/渐变/卡片 PPT 无需勾选）
-                      </span>
-                    </label>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Visual Control Strip: Style Preset, Color Studio, Style Reference Clone, Fixed BG, Image Size */}
-        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 md:grid-cols-2 lg:grid-cols-5">
-          {/* Preset Style */}
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-500">
-              <SlidersHorizontal className="h-3 w-3" />
-              预设风格
-            </label>
-            <select
-              value={project.options.preset_style}
-              onChange={(e) => updateOptions({ preset_style: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
-            >
-              {meta.preset_styles.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Color Studio */}
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-500">
-              <Palette className="h-3 w-3" />
-              全局配色基因
-            </label>
-            <button
-              type="button"
-              onClick={() => setColorModalOpen(true)}
-              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-indigo-300"
-            >
-              <span className="flex items-center gap-2 truncate">
-                {project.options.use_smart_color ? (
-                  <>
-                    <span className="h-3.5 w-3.5 rounded-full bg-gradient-to-br from-indigo-500 to-pink-500" />
-                    AI 智能配色
-                  </>
-                ) : (
-                  <>
-                    <span className="flex -space-x-1">
-                      <span
-                        className="h-3.5 w-3.5 rounded-full border border-white"
-                        style={{ background: project.options.color_palette.main }}
-                      />
-                      <span
-                        className="h-3.5 w-3.5 rounded-full border border-white"
-                        style={{ background: project.options.color_palette.secondary }}
-                      />
-                      <span
-                        className="h-3.5 w-3.5 rounded-full border border-white"
-                        style={{ background: project.options.color_palette.accent }}
-                      />
-                    </span>
-                    锁定三色
-                  </>
-                )}
-              </span>
-              <span className="text-[10px] text-indigo-600">编辑</span>
-            </button>
-          </div>
-
-          {/* Resolution & Aspect */}
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-slate-500">比例</label>
-              <select
-                value={project.options.aspect_ratio}
-                onChange={(e) => updateOptions({ aspect_ratio: e.target.value as any })}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-              >
-                {["16:9", "4:3", "1:1", "9:16", "21:9"].map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-slate-500">分辨率</label>
-              <select
-                value={project.options.image_size}
-                onChange={(e) => updateOptions({ image_size: e.target.value as any })}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-              >
-                {["1K", "2K", "4K"].map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* 5. Style Reference Clone */}
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-500">
-              <Wand2 className="h-3 w-3 text-indigo-600" />
-              ⑤ 参考图/PDF 风格克隆
-            </label>
-            <input
-              ref={styleRef}
-              type="file"
-              accept="image/*,.pdf"
-              className="hidden"
-              onChange={handleStyleUpload}
-            />
-            {project.style_gene ? (
-              <div className="flex items-center justify-between gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5">
-                <div className="min-w-0">
-                  <div className="truncate text-[11px] font-bold text-indigo-800">
-                    {project.style_gene.name}
-                  </div>
-                  <div className="text-[10px] text-indigo-600">
-                    {project.style_gene.regions.length} 页型切片 · {project.style_gene.background_tone || "auto"}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleClearStyle}
-                  className="rounded p-1 text-indigo-400 hover:bg-indigo-100 hover:text-indigo-700"
-                  title="清除风格克隆"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={styleUploading}
-                onClick={() => styleRef.current?.click()}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50"
-              >
-                {styleUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                {styleUploading ? "解析页型切片…" : "上传参考图 / PDF"}
-              </button>
-            )}
-          </div>
-
-          {/* Fixed Background Canvas */}
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-500">
-              <Layers className="h-3 w-3" />
-              固定空白底图画布
-            </label>
-            <input ref={bgRef} type="file" accept="image/*" className="hidden" onChange={handleBgUpload} />
-            {project.options.bg_image_url ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5">
-                <span className="truncate text-[11px] font-bold text-emerald-800">已锁定固定画布</span>
-                <button
-                  type="button"
-                  onClick={() => api.clearGlobalBg(project.id).then(onProjectUpdated)}
-                  className="rounded p-1 text-emerald-600 hover:bg-emerald-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={bgUploading}
-                onClick={() => bgRef.current?.click()}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600 hover:border-slate-400"
-              >
-                {bgUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
-                上传企业母版底图
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Active Job Progress Bar */}
-        {activeJob && (activeJob.status === "running" || activeJob.status === "queued") && (
-          <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
-            <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-indigo-900">
-              <span className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                {activeJob.message}
-              </span>
-              <span className="flex items-center gap-2.5">
-                <span className="font-mono">
-                  {activeJob.done} / {activeJob.total}
-                </span>
+              <span className="font-bold text-emerald-700">已成图 {generatedCount}/{project.pages.length}</span>
+              {dirtyCount > 0 && (
                 <button
                   type="button"
                   onClick={() =>
-                    api
-                      .cancelJob(activeJob.id)
-                      .then((j) => {
-                        setActiveJob(j);
-                        onNotify("已发送取消指令，已完成页进度已自动保留");
-                      })
-                      .catch(() => {})
+                    handleGenerate(
+                      project.pages.filter((p) => p.content_dirty).map((p) => p.id),
+                      true
+                    )
                   }
-                  className="rounded-lg border border-rose-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-rose-600 hover:bg-rose-50"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800 hover:bg-amber-200"
                 >
-                  暂停 / 取消
+                  {dirtyCount} 页文案已改 · 点击更新画面
+                </button>
+              )}
+              {hasUnsavedStyleChanges && (
+                <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                  外观有未保存试跑调整
+                </span>
+              )}
+              <span>·</span>
+              <button
+                type="button"
+                onClick={() => setAppearanceOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                  hasUnsavedStyleChanges
+                    ? "border-indigo-400 bg-indigo-50 text-indigo-800"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60"
+                }`}
+              >
+                {!(candidateTrialOptions().use_smart_color) && (
+                  <span className="flex -space-x-1">
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.main }} />
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.secondary }} />
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.accent }} />
+                  </span>
+                )}
+                <span>
+                  {candidateTrialOptions().preset_style} · {candidateTrialOptions().aspect_ratio} {candidateTrialOptions().image_size}
+                  {candidateBrandKitId ? " · 已绑品牌规范" : ""}
+                  {project.style_gene ? " · 风格克隆" : ""}
+                </span>
+                <SlidersHorizontal className="h-3 w-3 text-indigo-600" />
+              </button>
+            </div>
+          </div>
+
+          {/* Right: 3 Primary Actions + Compact Overflow */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Step 1: Pilot 2 Anchor Pages or Lock Anchors (only relevant when deck has > 2 pages, or lock once >=1 generated) */}
+            {project.pages.length > 2 && generatedCount === 0 ? (
+              <button
+                type="button"
+                disabled={isJobRunning}
+                onClick={handleRunAnchorPilot}
+                title="先试跑封面 + 1 页正文，确认风格满意后再锁死锚点生成全套"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+              >
+                <Anchor className="h-3.5 w-3.5" />
+                试跑 2 页样张
+              </button>
+            ) : generatedCount >= 1 && project.pages.length > 1 ? (
+              <button
+                type="button"
+                onClick={handleToggleAnchorLock}
+                title="锁定后，后续生成的页面将自动参考锚点样张保持风格一致"
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                  project.anchor_locked
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-300"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Anchor className="h-3.5 w-3.5" />
+                {project.anchor_locked ? "✓ 锚点画风已锁" : "锁定锚点画风"}
+              </button>
+            ) : null}
+
+            {/* Step 2: Primary Generate CTA */}
+            <button
+              type="button"
+              disabled={isJobRunning || project.pages.length === 0}
+              onClick={() => (pendingCount > 0 ? handleGenerate(undefined, false) : handleGenerateAllWithCurrent())}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {isJobRunning && displayJobKind === "generate" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-current" />
+              )}
+              {pendingCount > 0 ? `生成全部 (${pendingCount}页)` : "重新生成全套"}
+            </button>
+
+            {/* Only show explicit "全部重新生成" secondary button once partial pilot pages exist */}
+            {generatedCount > 0 && pendingCount > 0 && (
+              <button
+                type="button"
+                disabled={isJobRunning}
+                onClick={handleGenerateAllWithCurrent}
+                title="不论已生成多少张，按当前外观把全部页面重新生成一遍"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-45"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                全部重新生成
+              </button>
+            )}
+
+            {/* Step 3: Primary Export Modal Button */}
+            <button
+              type="button"
+              disabled={isJobRunning || !canOpenExport}
+              onClick={() => setExportDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出 / 交付
+            </button>
+
+            {/* Secondary: Review & Share */}
+            <button
+              type="button"
+              disabled={project.pages.length === 0}
+              onClick={() => {
+                setReviewInitialPageId(null);
+                setReviewOpen(true);
+              }}
+              className="relative inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            >
+              <Eye className="h-3.5 w-3.5 text-slate-500" />
+              演示审阅
+              {unresolvedComments > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white">
+                  {unresolvedComments}
+                </span>
+              )}
+            </button>
+
+            {/* Compact More Tools Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreToolsOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                更多
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {moreToolsOpen && (
+                <div
+                  className="absolute right-0 top-full z-30 mt-2 w-60 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"
+                  onMouseLeave={() => setMoreToolsOpen(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setAppearanceOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Palette className="h-3.5 w-3.5 text-indigo-600" />
+                    外观、配色与品牌规范
+                  </button>
+                  <button
+                    type="button"
+                    disabled={qaLoading || generatedCount === 0}
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      handleRunQA();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                    全套视觉质量体检 (QA)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      handleLoadEstimate();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Calculator className="h-3.5 w-3.5 text-slate-500" />
+                    生图耗时与调用预估
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <a
+                    href={apiV2.getTeleprompterDownloadUrl(project.id)}
+                    onClick={() => setMoreToolsOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-slate-500" />
+                    下载演讲提词卡 (.md)
+                  </a>
+                  <a
+                    href={apiV2.getBundleDownloadUrl(project.id)}
+                    onClick={() => setMoreToolsOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Archive className="h-3.5 w-3.5 text-slate-500" />
+                    导出可迁移工程包 (.zip)
+                  </a>
+                  <label className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Upload className="h-3.5 w-3.5 text-slate-500" />
+                    导入工程包 (.zip)
+                    <input type="file" accept=".zip" className="hidden" onChange={handleImportBundle} />
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Live SSE / Job Progress Bar */}
+        {isJobRunning && (
+          <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/75 p-3">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-bold text-indigo-900">
+              <span className="flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                {stageLabel && (
+                  <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {stageLabel}
+                  </span>
+                )}
+                <span>{displayJobMsg || "正在执行任务…"}</span>
+              </span>
+              <span className="flex items-center gap-2.5">
+                <span className="font-mono text-indigo-700">
+                  {displayJobDone} / {displayJobTotal}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!runningJobId) return;
+                    api
+                      .cancelJob(runningJobId)
+                      .then(() => {
+                        setFallbackJob(null);
+                        clearSseJob();
+                        onNotify("已中止当前后台任务（已完成页面已自动保留）");
+                        api.getProject(project.id).then(onProjectUpdated).catch(() => {});
+                      })
+                      .catch((e: any) => onNotify(e.message || "取消失败", true));
+                  }}
+                  className="rounded-lg border border-red-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-red-600 hover:bg-red-50"
+                >
+                  停止任务
                 </button>
               </span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-indigo-200/70">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-indigo-200/70">
               <div
                 className="h-full rounded-full bg-indigo-600 transition-all duration-300"
                 style={{
-                  width: `${Math.max(8, Math.round((activeJob.done / Math.max(1, activeJob.total)) * 100))}%`,
+                  width: `${Math.max(8, Math.round((displayJobDone / Math.max(1, displayJobTotal)) * 100))}%`,
                 }}
               />
             </div>
           </div>
         )}
+
+        {/* Partial Failure Quick-Retry Banner */}
+        {!isJobRunning && failedPageIds.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-amber-900">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              <span>有 {failedPageIds.length} 页生成失败，其余已完成页面已安全保存</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleRetryFailed}
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+            >
+              <RefreshCw className="h-3 w-3" />
+              仅重试失败页 ({failedPageIds.length})
+            </button>
+          </div>
+        )}
+
+        {/* Optional Estimate Box */}
+        {estimate && (
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+            <div className="flex items-center justify-between font-bold text-slate-700">
+              <span>
+                预估：{estimate.page_count} 页 · 生图 {estimate.image_calls} 次 · 视觉解析 {estimate.vision_calls} 次 · 约 {estimate.estimated_seconds} 秒
+              </span>
+              <button type="button" onClick={() => setEstimate(null)} className="text-[11px] text-slate-400 hover:text-slate-600">
+                收起
+              </button>
+            </div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-slate-500">
+              {estimate.tips.map((t, i) => (
+                <li key={i}>{t}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Optional Deck QA Report Summary */}
+        {qaResult && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-emerald-900">
+                视觉体检评分：{qaResult.report.overall_score}/100 — {qaResult.report.summary}
+              </span>
+              <div className="flex items-center gap-2">
+                {qaResult.report.issues.some((x) => x.page_id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = Array.from(
+                        new Set(qaResult.report.issues.map((x) => x.page_id).filter(Boolean) as string[])
+                      );
+                      handleGenerate(ids, true);
+                    }}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                  >
+                    一键重绘全部告警页
+                  </button>
+                )}
+                <button type="button" onClick={() => setQaResult(null)} className="text-[11px] text-slate-500">
+                  关闭
+                </button>
+              </div>
+            </div>
+            {qaResult.report.issues.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {qaResult.report.issues.map((iss, idx) => (
+                  <div key={idx} className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5">
+                    <div>
+                      <span className="mr-1.5 font-bold text-amber-700">P{iss.page_num} [{iss.category}]</span>
+                      <span className="text-slate-700">{iss.summary}</span>
+                    </div>
+                    {iss.page_id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudioSeedInstruction(iss.suggested_action || iss.summary);
+                          setStudioPageId(iss.page_id!);
+                        }}
+                        className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        带建议去修复
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Slide Cards List */}
-      <div className="space-y-4">
+      {/* Slide Cards Storyboard (Handle-only Drag-and-drop so text selection in inputs/textareas works cleanly) */}
+      <div className="space-y-3">
         {project.pages.map((page, idx) => (
-          <SlideRowCard
+          <div
             key={page.id}
-            projectId={project.id}
-            page={page}
-            index={idx}
-            total={project.pages.length}
-            roles={meta.page_roles}
-            disabled={isJobRunning}
-            onPatch={(patch) => handlePatchPage(page.id, patch)}
-            onMove={(dir) => handleMovePage(idx, dir)}
-            onDelete={() => handleDeletePage(page.id)}
-            onGenerateSingle={() => handleGenerate([page.id], true)}
-            onOpenStudio={() => setStudioPageId(page.id)}
-            onUploadAsset={async (f) => {
-              const updated = await api.uploadPageAsset(project.id, page.id, f);
-              onProjectUpdated(updated);
-              onNotify("已添加本页专属配图");
+            onDragOver={(e) => {
+              if (!draggedPageId) return;
+              e.preventDefault();
+              if (dragOverPageId !== page.id) setDragOverPageId(page.id);
             }}
-          />
+            onDragLeave={() => {
+              if (dragOverPageId === page.id) setDragOverPageId(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (draggedPageId) handleDropReorder(draggedPageId, page.id);
+              setDraggedPageId(null);
+              setDragOverPageId(null);
+            }}
+            className={`transition ${
+              dragOverPageId === page.id && draggedPageId !== page.id
+                ? "ring-2 ring-indigo-500 ring-offset-2 rounded-2xl"
+                : ""
+            }`}
+          >
+            <SlideRowCard
+              projectId={project.id}
+              page={page}
+              index={idx}
+              total={project.pages.length}
+              roles={meta.page_roles}
+              disabled={isJobRunning}
+              onDragHandleStart={() => setDraggedPageId(page.id)}
+              onDragHandleEnd={() => {
+                setDraggedPageId(null);
+                setDragOverPageId(null);
+              }}
+              onPatch={(patch) => handlePatchPage(page.id, patch)}
+              onMove={(dir) => handleMovePage(idx, dir)}
+              onDuplicate={() => handleDuplicatePage(page.id)}
+              onInsertAfter={() => handleInsertPageAfter(page.id)}
+              onDelete={() => handleDeletePage(page.id)}
+              onGenerateSingle={() => handleGenerate([page.id], true)}
+              onOpenStudio={() => {
+                setStudioSeedInstruction("");
+                setStudioPageId(page.id);
+              }}
+              onOpenReview={() => {
+                setReviewInitialPageId(page.id);
+                setReviewOpen(true);
+              }}
+              onUploadAsset={async (file) => {
+                try {
+                  const updated = await api.uploadPageAsset(project.id, page.id, file);
+                  onProjectUpdated(updated);
+                  onNotify("已添加本页配图");
+                } catch (err: any) {
+                  onNotify(err.message || "上传配图失败", true);
+                }
+              }}
+              onDeleteAsset={async (assetIdx) => {
+                try {
+                  const updated = await api.deletePageAsset(project.id, page.id, assetIdx);
+                  onProjectUpdated(updated);
+                  onNotify("已移除该配图");
+                } catch (err: any) {
+                  onNotify(err.message || "删除配图失败", true);
+                }
+              }}
+              onToggleExtractedAsset={async (assetIdx, enabled) => {
+                try {
+                  const updated = await api.toggleExtractedAsset(project.id, page.id, assetIdx, enabled);
+                  onProjectUpdated(updated);
+                } catch (err: any) {
+                  onNotify(err.message || "切换素材状态失败", true);
+                }
+              }}
+              onAiRewrite={async (action) => {
+                try {
+                  const updated = await api.aiRewritePage(project.id, page.id, { action });
+                  onProjectUpdated(updated);
+                  const labels = {
+                    concise: "文案已精简并优化为结论型标题",
+                    executive: "已升级为高管汇报口吻",
+                    to_table: "已转为结构化对比表格",
+                    add_notes: "已生成本页演讲备注",
+                    custom: "改写完成",
+                  };
+                  onNotify(labels[action]);
+                } catch (err: any) {
+                  onNotify(err.message || "AI 改写失败", true);
+                }
+              }}
+            />
+          </div>
         ))}
 
         <button
           type="button"
           onClick={handleAddPage}
-          className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/70 py-4 text-xs font-bold text-slate-500 transition hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-700"
+          className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/60 py-3.5 text-xs font-bold text-slate-600 transition hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-700"
         >
           <Plus className="h-4 w-4" />
-          新增一页幻灯片卡片
+          在末尾新增一页幻灯片
         </button>
       </div>
 
-      <ColorStudioModal
-        open={colorModalOpen}
-        curated={meta.curated_palettes}
-        useSmartColor={project.options.use_smart_color}
-        palette={project.options.color_palette}
-        onClose={() => setColorModalOpen(false)}
-        onApply={handleApplyColor}
+      {/* Unified Appearance & Brand Drawer (replaces 5 scattered panels) */}
+      {appearanceOpen && (
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-slate-950/40 backdrop-blur-xs"
+          onClick={() => setAppearanceOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div className="flex items-center gap-2 font-bold text-slate-900">
+                <Palette className="h-4 w-4 text-indigo-600" />
+                外观、画幅与品牌规范
+              </div>
+              <button
+                type="button"
+                onClick={() => setAppearanceOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {hasUnsavedStyleChanges && (
+              <div className="flex items-center justify-between gap-2 border-b border-indigo-100 bg-indigo-50/80 px-5 py-2 text-[11px] text-indigo-800">
+                <span className="font-bold">当前为试跑预览模式：修改尚未保存到正式项目</span>
+                <button
+                  type="button"
+                  onClick={handleDiscardAllOverrides}
+                  className="shrink-0 rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                >
+                  放弃未保存调整
+                </button>
+              </div>
+            )}
+
+            <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+              {/* 1. Brand Kit */}
+              <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-bold text-indigo-950">企业品牌规范库 (Brand Kit)</div>
+                    <p className="mt-0.5 text-[11px] text-indigo-800/75">
+                      一键锁死企业三色、字体族与角落原生 Logo 贴图
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBrandKitOpen(true)}
+                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                  >
+                    {candidateBrandKitId ? "切换规范" : "选择 / 新建"}
+                  </button>
+                </div>
+                {candidateBrandKitId && (
+                  <div className="mt-2 flex items-center justify-between rounded-lg bg-white/70 px-2.5 py-1 text-[10px] text-indigo-800 ring-1 ring-indigo-100">
+                    <span className="truncate">当前候选规范 ID：{candidateBrandKitId}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTrialBrandKitId("")}
+                      className="ml-2 shrink-0 font-bold text-indigo-600 hover:underline"
+                    >
+                      取消绑定试跑
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Style & Color */}
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">视觉预设风格</label>
+                  <select
+                    value={candidateTrialOptions().preset_style}
+                    onChange={(e) => setTrialDraftOptions((prev) => ({ ...prev, preset_style: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  >
+                    {meta.preset_styles.map((s) => (
+                      <option key={s.name} value={s.name}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">全局配色基因</label>
+                  <button
+                    type="button"
+                    onClick={() => setTrialColorModalOpen(true)}
+                    className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-800 hover:border-indigo-300"
+                  >
+                    <span className="flex items-center gap-2">
+                      {candidateTrialOptions().use_smart_color ? (
+                        <>
+                          <span className="h-3.5 w-3.5 rounded-full bg-gradient-to-br from-indigo-500 to-pink-500" />
+                          AI 自动调配最佳配色
+                        </>
+                      ) : (
+                        <>
+                          <span className="flex -space-x-1">
+                            <span className="h-3.5 w-3.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.main }} />
+                            <span className="h-3.5 w-3.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.secondary }} />
+                            <span className="h-3.5 w-3.5 rounded-full border border-white" style={{ background: candidateTrialOptions().color_palette.accent }} />
+                          </span>
+                          锁定三色 ({candidateTrialOptions().color_palette.main})
+                        </>
+                      )}
+                    </span>
+                    <span className="text-indigo-600">打开配色工作室</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block font-bold text-slate-700">画幅比例</label>
+                    <select
+                      value={candidateTrialOptions().aspect_ratio}
+                      onChange={(e) => setTrialDraftOptions((prev) => ({ ...prev, aspect_ratio: e.target.value as any }))}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800"
+                    >
+                      {["16:9", "4:3", "1:1", "9:16", "21:9"].map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-bold text-slate-700">出图清晰度</label>
+                    <select
+                      value={candidateTrialOptions().image_size}
+                      onChange={(e) => setTrialDraftOptions((prev) => ({ ...prev, image_size: e.target.value as any }))}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800"
+                    >
+                      <option value="1K">1K（极速草稿）</option>
+                      <option value="2K">2K（默认高清）</option>
+                      <option value="4K">4K（印刷/超大屏）</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Style Reference Clone */}
+              <div className="rounded-xl border border-slate-200 p-3.5">
+                <div className="mb-1.5 flex items-center gap-1.5 font-bold text-slate-800">
+                  <Wand2 className="h-3.5 w-3.5 text-indigo-600" />
+                  参考图 / PDF 风格克隆
+                </div>
+                <p className="mb-2.5 text-[11px] text-slate-500">
+                  上传优秀 PPT 的 PDF 或长图，自动按页型（封面/目录/正文）继承其视觉基因，不抄原文字。
+                </p>
+                <input ref={styleRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf" className="hidden" onChange={handleStyleUpload} />
+                {project.style_gene ? (
+                  <div className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-indigo-900">{project.style_gene.name}</div>
+                      <div className="text-[10px] text-indigo-700">
+                        已识别 {project.style_gene.regions.length} 个页型参考区
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearStyle}
+                      className="rounded-lg p-1 text-indigo-500 hover:bg-indigo-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={styleUploading}
+                    onClick={() => styleRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 py-2.5 font-bold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    {styleUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                    {styleUploading ? "正在提取视觉基因…" : "上传参考图或参考 PDF"}
+                  </button>
+                )}
+              </div>
+
+              {/* 4. Fixed Background Canvas */}
+              <div className="rounded-xl border border-slate-200 p-3.5">
+                <div className="mb-1.5 flex items-center gap-1.5 font-bold text-slate-800">
+                  <ImageIcon className="h-3.5 w-3.5 text-slate-600" />
+                  全局固定底图画布（可选）
+                </div>
+                <p className="mb-2.5 text-[11px] text-slate-500">
+                  如果公司强制使用指定空白母版背景图，上传后仅在空白区域排版。
+                </p>
+                <input ref={bgRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={handleBgUpload} />
+                {project.options.bg_image_url ? (
+                  <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <img src={project.options.bg_image_url} alt="" className="h-8 w-14 rounded object-cover" />
+                      <span className="font-bold text-emerald-800">已锁定固定底图</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        api
+                          .clearGlobalBg(project.id)
+                          .then(onProjectUpdated)
+                          .catch((err: any) => onNotify(err.message || "清除底图失败", true))
+                      }
+                      className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={bgUploading}
+                    onClick={() => bgRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 py-2.5 font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {bgUploading ? "上传中…" : "上传固定模板底图"}
+                  </button>
+                )}
+              </div>
+
+              {/* 5. Non-Destructive Trial Draft Sandbox (Test 2 pages BEFORE saving!) */}
+              <div className="rounded-xl border-2 border-indigo-200 bg-indigo-50/40 p-3.5">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                    先试跑效果图（不保存，可反复对比）
+                  </div>
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                    无损沙盒
+                  </span>
+                </div>
+                <p className="mb-2.5 text-[11px] leading-relaxed text-indigo-800/80">
+                  选 1~2 页用上面的新外观/画幅/品牌规范试跑效果图；满意再点“保存为新正式画面”，不满意可继续调或丢弃，不影响现有成图。
+                </p>
+
+                {/* Select candidate pages to trial */}
+                <div className="mb-2.5">
+                  <div className="mb-1 text-[11px] font-bold text-slate-700">选择要试跑的页面（不选默认前 2 页）</div>
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                    {project.pages.map((p, i) => {
+                      const checked = trialPageIds.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            setTrialPageIds((prev) =>
+                              prev.includes(p.id)
+                                ? prev.filter((x) => x !== p.id)
+                                : prev.length >= 2
+                                  ? [prev[1], p.id]
+                                  : [...prev, p.id]
+                            )
+                          }
+                          className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                            checked
+                              ? "border-indigo-500 bg-indigo-600 text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
+                          }`}
+                        >
+                          P{i + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={trialRunning || isJobRunning}
+                  onClick={handleRunTrialDraft}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {trialRunning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {trialRunning
+                    ? "正在试跑草稿效果图…"
+                    : `试跑 ${trialPageIds.length > 0 ? `选中的 ${trialPageIds.length}` : "前 2"} 页效果图`}
+                </button>
+
+                {/* Trial Draft Inline Preview Result */}
+                {trialPreviewDraft && (
+                  <div className="mt-3 rounded-xl border border-indigo-200 bg-white p-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-indigo-900">
+                      <span>试跑结果（尚未保存）</span>
+                      <span className="text-[10px] font-normal text-slate-500">
+                        {trialPreviewDraft.summary?.preset_style} · {trialPreviewDraft.summary?.aspect_ratio}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(trialPreviewDraft.page_ids || []).map((pid) => {
+                        const pg = project.pages.find((x) => x.id === pid);
+                        const trialUrl = trialPreviewDraft.image_urls?.[pid];
+                        const pageErr = trialPreviewDraft.summary?.pages?.find((p) => p.page_id === pid)?.error;
+                        return (
+                          <div key={pid} className="overflow-hidden rounded-lg border border-indigo-200 bg-slate-100">
+                            {trialUrl ? (
+                              <img src={trialUrl} alt={pg?.title || "试跑图"} className="aspect-video w-full object-cover" />
+                            ) : (
+                              <div className="flex aspect-video flex-col items-center justify-center p-2 text-center text-[10px] text-rose-500">
+                                <span>未生成成功</span>
+                                {pageErr && <span className="mt-0.5 line-clamp-2 text-[9px] text-slate-400">{pageErr}</span>}
+                              </div>
+                            )}
+                            <div className="truncate bg-white px-2 py-1 text-[10px] font-bold text-slate-700">
+                              {pg?.title || pid}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {/* Side-by-side Current vs Trial comparison for selected trial page */}
+                    {trialComparePageId && (
+                      (() => {
+                        const curPg = project.pages.find((x) => x.id === trialComparePageId);
+                        const newUrl = trialPreviewDraft.image_urls?.[trialComparePageId];
+                        const curUrl = curPg?.generated_image_url;
+                        return (
+                          <div className="mt-2.5 border-t border-slate-100 pt-2">
+                            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] font-bold text-slate-500">对比：</span>
+                              {(trialPreviewDraft.page_ids || []).map((pid) => {
+                                const idx = project.pages.findIndex((x) => x.id === pid);
+                                return (
+                                  <button
+                                    key={pid}
+                                    type="button"
+                                    onClick={() => setTrialComparePageId(pid)}
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                      trialComparePageId === pid
+                                        ? "bg-indigo-600 text-white"
+                                        : "bg-slate-100 text-slate-600 hover:bg-indigo-50"
+                                    }`}
+                                  >
+                                    P{idx + 1}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                                {curUrl ? (
+                                  <img src={curUrl} alt="当前正式画面" className="aspect-video w-full object-cover" />
+                                ) : (
+                                  <div className="flex aspect-video items-center justify-center text-[10px] text-slate-400">
+                                    暂无正式画面
+                                  </div>
+                                )}
+                                <div className="bg-white px-1.5 py-0.5 text-center text-[9px] font-bold text-slate-500">
+                                  当前正式画面
+                                </div>
+                              </div>
+                              <div className="overflow-hidden rounded-lg border-2 border-indigo-400 bg-indigo-50">
+                                {newUrl ? (
+                                  <img src={newUrl} alt="新试跑草稿" className="aspect-video w-full object-cover" />
+                                ) : (
+                                  <div className="flex aspect-video items-center justify-center text-[10px] text-rose-500">
+                                    试跑未生成
+                                  </div>
+                                )}
+                                <div className="bg-indigo-600 px-1.5 py-0.5 text-center text-[9px] font-bold text-white">
+                                  新试跑草稿（未保存）
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
+                    <div className="mt-2.5 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          trialApplyingId === trialPreviewDraft.id ||
+                          Object.keys(trialPreviewDraft.image_urls || {}).length === 0
+                        }
+                        onClick={() => handleApplyTrialDraft(trialPreviewDraft)}
+                        className="flex-1 rounded-lg bg-emerald-600 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {trialApplyingId === trialPreviewDraft.id ? "保存中…" : "✓ 保存为正式画面"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const updated = await api.deleteTrialDraft(project.id, trialPreviewDraft.id);
+                            onProjectUpdated(updated);
+                            setTrialPreviewDraft(null);
+                            setTrialComparePageId(null);
+                          } catch (err: any) {
+                            onNotify(err.message || "丢弃试跑草稿失败", true);
+                          }
+                        }}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                      >
+                        丢弃
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Historical trial drafts */}
+                {(project.trial_drafts || []).length > 0 && !trialPreviewDraft && (
+                  <div className="mt-2.5 space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-500">
+                      历史试跑草稿（{project.trial_drafts?.length}）
+                    </div>
+                    {project.trial_drafts?.slice(0, 3).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setTrialPreviewDraft(d);
+                          setTrialComparePageId((d.page_ids || [])[0] || null);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-[10px] hover:border-indigo-300"
+                      >
+                        <span className="truncate font-bold text-slate-700">
+                          {d.summary?.preset_style} · {d.summary?.aspect_ratio} ({d.page_ids?.length}页)
+                        </span>
+                        <span className="ml-2 shrink-0 text-indigo-600">查看对比</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 p-4">
+              {project.previous_saved_snapshot && (
+                <button
+                  type="button"
+                  onClick={handleRevertSavedOptions}
+                  className="w-full rounded-xl border border-amber-200 bg-amber-50 py-2 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                >
+                  撤回上一步保存的外观配置
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isJobRunning || trialRunning}
+                onClick={handleGenerateAllWithCurrent}
+                className="w-full rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                保存当前外观并全部重新生成（{project.pages.length}页）
+              </button>
+              <div className="flex gap-2">
+                {hasUnsavedStyleChanges && (
+                  <button
+                    type="button"
+                    onClick={handleDiscardAllOverrides}
+                    className="w-1/2 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    放弃试跑调整
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAppearanceOpen(false)}
+                  className={`${hasUnsavedStyleChanges ? "w-1/2" : "w-full"} rounded-xl bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800`}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Human-Friendly Export & Delivery Modal + Pre-flight Check + Export History */}
+      {exportDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setExportDrawerOpen(false)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">导出与一键交付</h3>
+                <p className="text-xs text-slate-500">
+                  已就绪 {exportableCount}/{project.pages.length} 页 · 自动写入演讲备注{project.brand_kit_id ? "与品牌 Logo" : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportDrawerOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto p-6">
+              {/* Pre-flight Check Strip */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="mb-1.5 font-bold text-slate-700">上台前快速自检</div>
+                <div className="flex flex-wrap gap-3 text-[11px]">
+                  <span className={pendingCount === 0 ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>
+                    {pendingCount === 0 ? "✓ 全部页面已出图" : `⚠ 还有 ${pendingCount} 页未生图（导出将跳过）`}
+                  </span>
+                  <span className={dirtyCount === 0 ? "text-emerald-700" : "font-bold text-amber-700"}>
+                    {dirtyCount === 0 ? "✓ 画面与文案同步" : `⚠ ${dirtyCount} 页改了文案未重绘`}
+                  </span>
+                  <span className={totalQaIssues === 0 ? "text-emerald-700" : "font-bold text-amber-700"}>
+                    {totalQaIssues === 0 ? "✓ 无 QA 视觉告警" : `⚠ ${totalQaIssues} 处 QA 视觉告警`}
+                  </span>
+                </div>
+              </div>
+
+              {/* 3 Clear Delivery Options */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={!hasTextPages}
+                  onClick={() => handleExport("template_pptx")}
+                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-violet-500/80 bg-violet-50/70 p-4 text-left transition hover:bg-violet-100/70 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Layers className="mt-0.5 h-5 w-5 shrink-0 text-violet-700" />
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-violet-950">
+                      模板直出可编辑 PPTX（MVP 新引擎）
+                      <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10px] text-white">0 Token · 极速</span>
+                    </div>
+                    <div className="mt-1 text-xs text-violet-900/80">
+                      用 8 套高频原生商业版式直出 PPT 形状、原生表格与文本框，毫秒级导出、100% 锐利可改、零残影。
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasTextPages}
+                  onClick={() => handleExport("native_restyle_pptx")}
+                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-indigo-500/80 bg-indigo-50/70 p-4 text-left transition hover:bg-indigo-100/70 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-indigo-700" />
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-indigo-950">
+                      原生可编辑重排版 PPTX
+                      <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] text-white">真·可改</span>
+                    </div>
+                    <div className="mt-1 text-xs text-indigo-900/80">
+                      按页面文案直接用原生形状 / 卡片 / 箭头 / 文本框重排（零整页图、零残影、零错字），任何元素都能改字改色拖动，文件仅几百 KB。
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={generatedCount === 0}
+                  onClick={() => handleExport("poster_layer_pptx")}
+                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-sky-500/80 bg-sky-50/70 p-4 text-left transition hover:bg-sky-100/70 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-sky-950">
+                      海报分层版 PPTX
+                      <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] text-white">颜值+可改</span>
+                    </div>
+                    <div className="mt-1 text-xs text-sky-900/80">
+                      整页 2K 原图 100% 保留视觉（不改原海报），仅把文字区域透明挖空后叠原生可编辑文本框，改文字不失颜。
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={exportableCount === 0}
+                  onClick={() => handleExport("native_layered_pptx")}
+                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50/70 p-4 text-left transition hover:bg-emerald-100/70 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-950">
+                      日常可编辑 PPTX
+                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] text-white">推荐</span>
+                    </div>
+                    <div className="mt-1 text-xs text-emerald-900/80">
+                      表格/结构页输出原生 PPT 矢量与表格，视觉海报页自动无痕抠字变成可编辑文本框，拿到 PowerPoint / WPS 直接改字上台。
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={reconstructReadyCount === 0}
+                  onClick={() => handleExport("reconstruct_pptx")}
+                  className="flex w-full items-start gap-3.5 rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 text-left transition hover:bg-sky-100/60 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Boxes className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+                  <div>
+                    <div className="text-sm font-bold text-sky-950">深度全元素可编辑 PPTX（逆向拆解）</div>
+                    <div className="mt-0.5 text-xs text-sky-900/75">
+                      将所有海报效果图也逆向拆解为独立原生卡片、形状、表格与文本框，适合后续深度二次改版。
+                    </div>
+                  </div>
+                </button>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    disabled={exportableCount === 0}
+                    onClick={() => handleExport("delivery_pack")}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-left transition hover:bg-indigo-100/60 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-900">
+                      <Package className="h-4 w-4 text-indigo-600" />
+                      一键交付套件 (.zip)
+                    </div>
+                    <div className="text-[11px] text-indigo-800/75">
+                      打包 可编辑PPTX + 审阅PDF + 演讲提词卡
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={generatedCount === 0}
+                    onClick={() => handleExport("image_pptx")}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <FileDown className="h-4 w-4 text-slate-600" />
+                      定稿零跑版 PPTX
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      高清整图封装，大屏演示 100% 不跑版
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={generatedCount === 0}
+                    onClick={() => handleExport("pdf")}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <FileDown className="h-4 w-4 text-slate-600" />
+                      审阅高清 PDF
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      适合微信/邮件发送领导审阅或打印
+                    </div>
+                  </button>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                  <input
+                    type="checkbox"
+                    checked={useAiInpaint}
+                    onChange={(e) => setUseAiInpaint(e.target.checked)}
+                    className="accent-emerald-600"
+                  />
+                  <span>高级：抠字时启用 AI 重绘复杂照片纹理（耗时稍慢，常规纯色/渐变卡片无需勾选）</span>
+                </label>
+              </div>
+
+              {/* Recent Export History (Avoid Redundant Re-exports!) */}
+              {exportHistory.length > 0 && (
+                <div className="rounded-xl border border-slate-200 p-3.5">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                    <Clock className="h-3.5 w-3.5 text-slate-400" />
+                    历史导出文件（可直接二次下载，无需重跑）
+                  </div>
+                  <div className="max-h-36 space-y-1.5 overflow-y-auto scrollbar-thin">
+                    {exportHistory.slice(0, 6).map((item) => (
+                      <a
+                        key={item.filename}
+                        href={item.download_url}
+                        download={item.filename}
+                        className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-1.5 text-xs hover:border-indigo-200 hover:bg-indigo-50/40"
+                      >
+                        <span className="truncate font-semibold text-slate-800">{item.filename}</span>
+                        <span className="ml-2 shrink-0 text-[10px] text-slate-400">
+                          {formatBytes(item.size_bytes)} · 下载
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Brand Kit Modal */}
+      <BrandKitModal
+        open={brandKitOpen}
+        projectId={project.id}
+        activeBrandKitId={candidateBrandKitId}
+        onClose={() => setBrandKitOpen(false)}
+        onApplied={(updated) => {
+          onProjectUpdated(updated);
+          setTrialDraftOptions({});
+          setTrialBrandKitId(undefined);
+          setTrialColorPalette(null);
+          setTrialUseSmartColor(null);
+          setTrialPreviewDraft(null);
+          setTrialComparePageId(null);
+        }}
+        onSelectForTrial={(kitId) => {
+          setTrialBrandKitId(kitId);
+          setBrandKitOpen(false);
+        }}
+        onNotify={onNotify}
       />
 
+      {/* Single Slide Studio Modal (with Prev/Next navigation & shortcuts) */}
       {studioSlide && (
         <SlideStudioModal
+          key={studioSlide.id}
           project={project}
           slide={studioSlide}
+          slideIndex={studioSlideIndex}
+          totalSlides={project.pages.length}
+          initialInstruction={studioSeedInstruction}
           curatedPalettes={meta.curated_palettes}
-          onClose={() => setStudioPageId(null)}
+          onNavigateSlide={(nextIdx) => {
+            if (nextIdx >= 0 && nextIdx < project.pages.length) {
+              setStudioSeedInstruction("");
+              setStudioPageId(project.pages[nextIdx].id);
+            }
+          }}
+          onClose={() => {
+            setStudioPageId(null);
+            setStudioSeedInstruction("");
+          }}
           onProjectUpdated={onProjectUpdated}
           onNotify={onNotify}
-          onExportSingleEditable={(pid) => {
-            setStudioPageId(null);
-            handleExport("editable_pptx", [pid]);
-          }}
-          onExportSingleNativeLayered={(pid) => {
-            setStudioPageId(null);
-            handleExport("native_layered_pptx", [pid]);
-          }}
+          onExportSingleEditable={(pid) => handleExport("editable_pptx", [pid])}
+          onExportSingleNativeLayered={(pid) => handleExport("native_layered_pptx", [pid])}
         />
       )}
+
+      {/* Review & Comment Share Modal */}
+      {reviewOpen && (
+        <ReviewShareModal
+          project={project}
+          initialPageId={reviewInitialPageId}
+          onClose={() => {
+            setReviewOpen(false);
+            const url = new URL(window.location.href);
+            if (url.searchParams.has("review")) {
+              url.searchParams.delete("review");
+              window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+            }
+          }}
+          onProjectUpdated={onProjectUpdated}
+          onApplyCommentToStudio={(pageId, instruction) => {
+            setReviewOpen(false);
+            setStudioSeedInstruction(instruction);
+            setStudioPageId(pageId);
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Color Studio Modal for Trial Draft (does not save until user applies) */}
+      <ColorStudioModal
+        open={trialColorModalOpen}
+        curated={meta.curated_palettes}
+        useSmartColor={candidateTrialOptions().use_smart_color}
+        palette={candidateTrialOptions().color_palette}
+        onClose={() => setTrialColorModalOpen(false)}
+        onApply={async (smart, palette) => {
+          setTrialUseSmartColor(smart);
+          setTrialColorPalette(palette);
+          setTrialColorModalOpen(false);
+          onNotify("已临时套用新配色方案（尚未保存），点击「试跑效果图」即刻预览");
+        }}
+      />
     </div>
   );
 };
+
+// ---------------------------------------------------------------------------
+// Streamlined Slide Card Row (Clean primary view + collapsible advanced drawer)
+// ---------------------------------------------------------------------------
 
 interface RowProps {
   projectId: string;
@@ -808,12 +1939,28 @@ interface RowProps {
   total: number;
   roles: PageRole[];
   disabled: boolean;
-  onPatch: (p: any) => void;
+  onDragHandleStart: () => void;
+  onDragHandleEnd: () => void;
+  onPatch: (patch: {
+    page_role?: PageRole;
+    render_mode?: RenderMode;
+    title?: string;
+    content?: string;
+    custom_prompt?: string;
+    speaker_notes?: string;
+    transparent_asset_prompt?: string;
+  }) => Promise<void> | void;
   onMove: (dir: -1 | 1) => void;
+  onDuplicate: () => void;
+  onInsertAfter: () => void;
   onDelete: () => void;
   onGenerateSingle: () => void;
   onOpenStudio: () => void;
+  onOpenReview: () => void;
   onUploadAsset: (file: File) => void;
+  onDeleteAsset: (assetIndex: number) => void;
+  onToggleExtractedAsset: (assetIndex: number, enabled: boolean) => void;
+  onAiRewrite: (action: "concise" | "executive" | "to_table" | "add_notes") => Promise<void>;
 }
 
 const SlideRowCard: React.FC<RowProps> = ({
@@ -822,262 +1969,461 @@ const SlideRowCard: React.FC<RowProps> = ({
   total,
   roles,
   disabled,
+  onDragHandleStart,
+  onDragHandleEnd,
   onPatch,
   onMove,
+  onDuplicate,
+  onInsertAfter,
   onDelete,
   onGenerateSingle,
   onOpenStudio,
+  onOpenReview,
   onUploadAsset,
+  onDeleteAsset,
+  onToggleExtractedAsset,
+  onAiRewrite,
 }) => {
   const [title, setTitle] = useState(page.title);
   const [content, setContent] = useState(page.content);
   const [customPrompt, setCustomPrompt] = useState(page.custom_prompt);
+  const [speakerNotes, setSpeakerNotes] = useState(page.speaker_notes || "");
   const [transparentPrompt, setTransparentPrompt] = useState(
     page.layer_plan?.transparent_asset_prompt || ""
   );
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [rewriting, setRewriting] = useState<string | null>(null);
   const assetRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setTitle(page.title);
     setContent(page.content);
     setCustomPrompt(page.custom_prompt);
+    setSpeakerNotes(page.speaker_notes || "");
     setTransparentPrompt(page.layer_plan?.transparent_asset_prompt || "");
   }, [
     page.id,
     page.title,
     page.content,
     page.custom_prompt,
+    page.speaker_notes,
     page.layer_plan?.transparent_asset_prompt,
   ]);
 
   const role: PageRole = page.page_role || "正文页";
   const renderMode: RenderMode = page.render_mode || "auto";
   const plan = page.layer_plan;
-  const recMeta = plan ? REC_BADGE_META[plan.recommended_mode] : null;
+  const effectiveRec = (page.resolved_render_mode as ConcreteRenderMode | undefined) || plan?.recommended_mode;
+  const recMeta = effectiveRec ? REC_BADGE_META[effectiveRec] : null;
+  const qaWarnings = page.qa_warnings || [];
+  const unresolvedComments = (page.comments || []).filter((c) => !c.resolved).length;
+
+  const triggerRewrite = async (action: "concise" | "executive" | "to_table" | "add_notes") => {
+    setRewriting(action);
+    try {
+      // Flush any unsaved local text edits before invoking AI rewrite
+      const pendingPatch: { title?: string; content?: string; custom_prompt?: string; speaker_notes?: string } = {};
+      if (title !== page.title) pendingPatch.title = title;
+      if (content !== page.content) pendingPatch.content = content;
+      if (customPrompt !== page.custom_prompt) pendingPatch.custom_prompt = customPrompt;
+      if (speakerNotes !== (page.speaker_notes || "")) pendingPatch.speaker_notes = speakerNotes;
+      if (Object.keys(pendingPatch).length > 0) {
+        await onPatch(pendingPatch);
+      }
+      await onAiRewrite(action);
+      if (action === "add_notes") setNotesOpen(true);
+    } finally {
+      setRewriting(null);
+    }
+  };
 
   return (
     <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-indigo-300/80 md:flex-row">
-      {/* Page Index + Move Strip */}
-      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-3 py-2 md:w-14 md:flex-col md:justify-center md:gap-2 md:border-b-0 md:border-r">
+      {/* Left: Drag Handle + Page Index + Move */}
+      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-3 py-2 md:w-14 md:flex-col md:justify-center md:gap-1.5 md:border-b-0 md:border-r">
+        <div
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", page.id);
+            onDragHandleStart();
+          }}
+          onDragEnd={onDragHandleEnd}
+          className="cursor-grab rounded p-1 text-slate-400 hover:bg-white hover:text-indigo-600 active:cursor-grabbing"
+          title="按住此手柄拖拽调整页面顺序"
+        >
+          <GripVertical className="h-4 w-4" />
+        </div>
         <button
           type="button"
           disabled={index === 0}
           onClick={() => onMove(-1)}
-          className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-indigo-600 disabled:opacity-25"
+          title="上移"
+          className="rounded p-1 text-slate-400 hover:bg-white hover:text-indigo-600 disabled:opacity-25"
         >
           <ArrowUp className="h-3.5 w-3.5" />
         </button>
         <div className="text-center">
-          <div className="text-[9px] font-bold uppercase text-slate-400">Page</div>
-          <div className="text-base font-black text-slate-700">{index + 1}</div>
+          <div className="text-[9px] font-bold uppercase text-slate-400">P</div>
+          <div className="text-sm font-black text-slate-700">{index + 1}</div>
         </div>
         <button
           type="button"
           disabled={index === total - 1}
           onClick={() => onMove(1)}
-          className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-indigo-600 disabled:opacity-25"
+          title="下移"
+          className="rounded p-1 text-slate-400 hover:bg-white hover:text-indigo-600 disabled:opacity-25"
         >
           <ArrowDown className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Middle: Content & Custom Prompt */}
-      <div className="grid flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-        <div className="flex flex-col space-y-2 lg:col-span-7">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={role}
-              onChange={(e) => onPatch({ page_role: e.target.value })}
-              className={`rounded-lg border px-2 py-1 text-[11px] font-bold outline-none ${ROLE_COLORS[role]}`}
+      {/* Center: Clean Title + Content + Quick AI Actions + Collapsible Notes/Advanced */}
+      <div className="flex flex-1 flex-col space-y-2.5 p-4">
+        {/* Top Row: Role + Title + Page Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={role}
+            onChange={(e) => onPatch({ page_role: e.target.value as PageRole })}
+            className={`rounded-lg border px-2 py-1 text-[11px] font-bold outline-none ${ROLE_COLORS[role]}`}
+          >
+            {roles.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => title !== page.title && onPatch({ title })}
+            placeholder="输入本页结论型标题…"
+            className="min-w-0 flex-1 border-b border-slate-200 pb-1 text-sm font-bold text-slate-900 outline-none focus:border-indigo-500"
+          />
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onDuplicate}
+              title="复制本页"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
-              {roles.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            {page.type === "text" && (
-              <select
-                value={renderMode}
-                onChange={(e) => onPatch({ render_mode: e.target.value as RenderMode })}
-                title="选择本页分层渲染与 PPTX 组装方式"
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500"
-              >
-                {(Object.keys(RENDER_MODE_LABELS) as RenderMode[]).map((m) => (
-                  <option key={m} value={m}>
-                    {RENDER_MODE_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => title !== page.title && onPatch({ title })}
-              placeholder="输入页面标题…"
-              className="min-w-0 flex-1 border-b border-slate-200 pb-1 text-sm font-bold text-slate-900 outline-none focus:border-indigo-500"
-            />
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onInsertAfter}
+              title="在下方插入空白页"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenReview}
+              title="查看或添加评审批注"
+              className="relative rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              {unresolvedComments > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">
+                  {unresolvedComments}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={onDelete}
-              title="删除页面"
-              className="rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+              title="删除本页"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
+        </div>
 
-          {page.type === "text" && plan && recMeta && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-100 bg-slate-50/90 px-2.5 py-1.5 text-[11px]">
-              <span className={`rounded-md border px-1.5 py-0.5 font-bold ${recMeta.cls}`}>
-                {recMeta.label}
-              </span>
-              {renderMode !== plan.recommended_mode && (
-                <button
-                  type="button"
-                  onClick={() => onPatch({ render_mode: plan.recommended_mode })}
-                  className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-indigo-500"
-                >
-                  一键套用
-                </button>
-              )}
-              {plan.native_components?.slice(0, 4).map((comp, ci) => (
-                <span
-                  key={ci}
-                  className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200/80"
-                >
-                  {comp}
-                </span>
-              ))}
-              {plan.layer_summary && (
-                <span className="truncate text-[10px] text-slate-500" title={plan.layer_summary}>
-                  {plan.layer_summary}
-                </span>
-              )}
-            </div>
-          )}
+        {/* QA Warnings Banner (Surfaced directly on the card!) */}
+        {qaWarnings.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <span className="font-bold">QA 提醒：</span>
+            <span>{qaWarnings.join("；")}</span>
+          </div>
+        )}
 
-          {page.type === "image" && page.source_image_url ? (
-            <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/40 p-2.5">
+        {/* Content Body or Original PDF Image Mode */}
+        {page.type === "image" && page.source_image_url ? (
+          <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/40 p-3">
+            <div className="flex items-center gap-3">
               <img
                 src={page.source_image_url}
                 alt="原稿截图"
-                className="h-24 w-40 shrink-0 rounded-lg border border-amber-200 object-cover"
+                className="h-20 w-36 shrink-0 rounded-lg border border-amber-200 object-cover"
               />
-              <div className="text-xs leading-relaxed text-amber-900">
-                <div className="font-bold">PDF / 截图原稿美化模式</div>
+              <div className="text-xs text-amber-900">
+                <div className="font-bold">PDF / 截图原稿保图美化</div>
                 <p className="mt-1 text-[11px] text-amber-800/80">
-                  生成时自动执行双通保图：先用 Gemini 抽离排版文案与真实照片/图表并裁切，出图后二次定位并无损贴回原始高清配图。
+                  自动提取原稿文案并无损贴回勾选的真实照片/图表。
                 </p>
-                {page.extracted_assets.length > 0 && (
-                  <div className="mt-1.5 text-[11px] font-bold text-emerald-700">
-                    已提取并保留 {page.extracted_assets.length} 个真实素材
-                  </div>
-                )}
               </div>
             </div>
-          ) : (
-            <textarea
-              rows={4}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              onBlur={() => content !== page.content && onPatch({ content })}
-              placeholder="输入页面正文内容（支持 Markdown 列表与表格）…"
-              className="w-full flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50/50 p-2.5 text-xs leading-relaxed text-slate-700 outline-none focus:border-indigo-400 focus:bg-white"
-            />
-          )}
-        </div>
-
-        {/* Custom Page Prompt + Per-Page Assets */}
-        <div className="flex flex-col space-y-2 border-t border-slate-100 pt-3 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-amber-700">排版与配图提示词</span>
-            <div>
-              <input
-                ref={assetRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) onUploadAsset(f);
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => assetRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
-              >
-                <ImagePlus className="h-3 w-3" />
-                添加配图 ({page.asset_paths?.length || 0}/5)
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            rows={renderMode === "hybrid_layered" ? 3 : 4}
-            value={customPrompt}
-            onChange={(e) => setCustomPrompt(e.target.value)}
-            onBlur={() => customPrompt !== page.custom_prompt && onPatch({ custom_prompt: customPrompt })}
-            placeholder="例如：左文右图布局，右侧绘制三阶段里程碑路线图（无需写配色，由全局色板统一控制）"
-            className="w-full flex-1 resize-none rounded-xl border border-amber-200/70 bg-amber-50/30 p-2.5 text-xs leading-relaxed text-amber-900 placeholder:text-amber-600/50 outline-none focus:border-amber-400 focus:bg-white"
-          />
-
-          {page.type === "text" &&
-            (renderMode === "hybrid_layered" ||
-              (renderMode === "auto" && plan?.recommended_mode === "hybrid_layered")) && (
-              <div className="rounded-xl border border-violet-200/80 bg-violet-50/40 p-2">
-                <div className="mb-1 text-[10px] font-bold text-violet-800">
-                  🧩 透明 RGBA 独立插画提示词（Nano Banana 3 抠图独立图层）
+            {page.extracted_assets.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-[11px] font-bold text-slate-700">
+                  原稿提取素材（勾选保留贴回，取消勾选则不保留）
                 </div>
-                <input
-                  type="text"
-                  value={transparentPrompt}
-                  onChange={(e) => setTransparentPrompt(e.target.value)}
-                  onBlur={() =>
-                    transparentPrompt !== (page.layer_plan?.transparent_asset_prompt || "") &&
-                    onPatch({ transparent_asset_prompt: transparentPrompt })
-                  }
-                  placeholder="例如：2.5D isometric industrial drone & robot inspection scene, pure transparent background"
-                  className="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 text-[11px] text-violet-950 outline-none focus:border-violet-500"
-                />
+                <div className="flex flex-wrap gap-2">
+                  {page.extracted_assets.map((asset, ai) => {
+                    const enabled = asset.enabled !== false;
+                    return (
+                      <button
+                        key={ai}
+                        type="button"
+                        onClick={() => onToggleExtractedAsset(ai, !enabled)}
+                        className={`flex items-center gap-2 rounded-lg border px-2 py-1 text-[11px] transition ${
+                          enabled
+                            ? "border-emerald-300 bg-white text-slate-800"
+                            : "border-slate-200 bg-slate-100 text-slate-400 line-through opacity-60"
+                        }`}
+                      >
+                        {asset.cropped_url && (
+                          <img src={asset.cropped_url} alt="" className="h-7 w-10 rounded object-cover" />
+                        )}
+                        <span className="max-w-[110px] truncate font-semibold">{asset.label || asset.type_label}</span>
+                        {enabled && <Check className="h-3 w-3 text-emerald-600" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
+          </div>
+        ) : (
+          <textarea
+            rows={4}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onBlur={() => content !== page.content && onPatch({ content })}
+            placeholder="输入本页正文要点（支持 Markdown 列表与表格）…"
+            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/50 p-2.5 text-xs leading-relaxed text-slate-700 outline-none focus:border-indigo-400 focus:bg-white"
+          />
+        )}
 
-          {page.asset_urls && page.asset_urls.length > 0 && (
-            <div className="flex gap-1.5 overflow-x-auto">
-              {page.asset_urls.map((u, i) => (
-                <img
-                  key={i}
-                  src={u}
-                  alt=""
-                  className="h-10 w-10 rounded-md border border-slate-200 object-cover"
-                />
-              ))}
-            </div>
-          )}
+        {/* Inline AI Quick Actions + Per-page Assets + Collapsible Toggles */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {page.type === "text" && (
+              <>
+                <button
+                  type="button"
+                  disabled={rewriting !== null}
+                  onClick={() => triggerRewrite("concise")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-45"
+                >
+                  {rewriting === "concise" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3 text-indigo-500" />}
+                  精简提炼
+                </button>
+                <button
+                  type="button"
+                  disabled={rewriting !== null}
+                  onClick={() => triggerRewrite("executive")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-45"
+                >
+                  {rewriting === "executive" && <Loader2 className="h-3 w-3 animate-spin" />}
+                  高管口吻
+                </button>
+                <button
+                  type="button"
+                  disabled={rewriting !== null}
+                  onClick={() => triggerRewrite("to_table")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-45"
+                >
+                  {rewriting === "to_table" && <Loader2 className="h-3 w-3 animate-spin" />}
+                  转对比表
+                </button>
+                <button
+                  type="button"
+                  disabled={rewriting !== null}
+                  onClick={() => triggerRewrite("add_notes")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-45"
+                >
+                  {rewriting === "add_notes" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3 text-emerald-600" />}
+                  AI 写讲稿
+                </button>
+              </>
+            )}
+
+            <input
+              ref={assetRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) onUploadAsset(f);
+              }}
+            />
+            <button
+              type="button"
+              disabled={(page.asset_paths?.length || 0) >= 5}
+              onClick={() => assetRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ImagePlus className="h-3 w-3 text-indigo-500" />
+              配图 ({page.asset_paths?.length || 0}/5)
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setNotesOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 font-semibold ${
+                speakerNotes ? "text-emerald-700" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Mic className="h-3 w-3" />
+              演讲备注{speakerNotes ? ` (${speakerNotes.length}字)` : ""}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="inline-flex items-center gap-0.5 font-semibold text-slate-500 hover:text-slate-800"
+            >
+              <ChevronRight className={`h-3.5 w-3.5 transition ${advancedOpen ? "rotate-90" : ""}`} />
+              高级排版
+            </button>
+          </div>
         </div>
+
+        {/* Uploaded Per-Page Assets with Delete Button! */}
+        {page.asset_urls && page.asset_urls.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {page.asset_urls.map((u, i) => (
+              <div key={i} className="group relative h-12 w-16 overflow-hidden rounded-lg border border-slate-200">
+                <img src={u} alt="" className="h-full w-full object-cover" />
+                <button
+                  type="button"
+                  onClick={() => onDeleteAsset(i)}
+                  title="移除该配图"
+                  className="absolute right-0.5 top-0.5 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100 hover:bg-red-600"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Collapsible Speaker Notes Editor */}
+        {notesOpen && (
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/35 p-2.5">
+            <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-emerald-800">
+              <span>演讲备注（自动写入导出 PPTX 备注栏与提词卡）</span>
+            </div>
+            <textarea
+              rows={2}
+              value={speakerNotes}
+              onChange={(e) => setSpeakerNotes(e.target.value)}
+              onBlur={() => speakerNotes !== (page.speaker_notes || "") && onPatch({ speaker_notes: speakerNotes })}
+              placeholder="在此输入本页口播提示，或点击上方「AI 写讲稿」自动生成…"
+              className="w-full resize-none rounded-lg border border-emerald-200 bg-white p-2 text-xs text-slate-700 outline-none focus:border-emerald-500"
+            />
+          </div>
+        )}
+
+        {/* Collapsible Advanced Layout & Render Mode Drawer (Hidden by default to reduce clutter!) */}
+        {advancedOpen && (
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-600">渲染方式</span>
+                {page.type === "text" && (
+                  <select
+                    value={renderMode}
+                    onChange={(e) => onPatch({ render_mode: e.target.value as RenderMode })}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500"
+                  >
+                    {(Object.keys(RENDER_MODE_LABELS) as RenderMode[]).map((m) => (
+                      <option key={m} value={m}>
+                        {RENDER_MODE_LABELS[m]}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              {recMeta && (
+                <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${recMeta.cls}`}>
+                  {recMeta.label}
+                </span>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-amber-700">
+                本页排版与配图提示词（可选，无需写配色）
+              </label>
+              <textarea
+                rows={2}
+                value={customPrompt}
+                onChange={(e) => setCustomPrompt(e.target.value)}
+                onBlur={() => customPrompt !== page.custom_prompt && onPatch({ custom_prompt: customPrompt })}
+                placeholder="例如：左文右图布局，右侧绘制三阶段里程碑路线图"
+                className="w-full resize-none rounded-lg border border-amber-200 bg-white p-2 text-xs text-slate-700 outline-none focus:border-amber-400"
+              />
+            </div>
+
+            {page.type === "text" &&
+              (renderMode === "hybrid_layered" ||
+                (renderMode === "auto" && plan?.recommended_mode === "hybrid_layered")) && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-violet-800">
+                    透明独立插画描述（RGBA 抠图层）
+                  </label>
+                  <input
+                    type="text"
+                    value={transparentPrompt}
+                    onChange={(e) => setTransparentPrompt(e.target.value)}
+                    onBlur={() =>
+                      transparentPrompt !== (page.layer_plan?.transparent_asset_prompt || "") &&
+                      onPatch({ transparent_asset_prompt: transparentPrompt })
+                    }
+                    placeholder="例如：2.5D isometric smart factory illustration, pure transparent background"
+                    className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] text-violet-950 outline-none focus:border-violet-500"
+                  />
+                </div>
+              )}
+          </div>
+        )}
       </div>
 
       {/* Right: 16:9 Generated Slide Preview */}
       <div className="relative flex w-full shrink-0 flex-col items-center justify-center border-t border-slate-100 bg-slate-950/5 p-3 md:w-80 md:border-l md:border-t-0">
         <div className="group relative aspect-video w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-          {(page.hybrid_spec || page.svg_url) && (
-            <div className="pointer-events-none absolute left-2 top-2 z-10 flex gap-1">
-              {page.hybrid_spec && (
-                <span className="rounded-md bg-violet-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs backdrop-blur-xs">
-                  🧩 原生表格+RGBA插画
-                </span>
-              )}
-              {!page.hybrid_spec && page.svg_url && (
-                <span className="rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs backdrop-blur-xs">
-                  🔷 100% 矢量形状就绪
-                </span>
-              )}
-            </div>
-          )}
+          {/* Status / Layer Badges */}
+          <div className="pointer-events-none absolute left-2 top-2 z-10 flex flex-wrap gap-1">
+            {page.content_dirty && page.generated_image_url && (
+              <span className="rounded-md bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                文案已改 · 待更新
+              </span>
+            )}
+            {page.hybrid_spec && (
+              <span className="rounded-md bg-violet-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                🧩 分层可编辑
+              </span>
+            )}
+            {!page.hybrid_spec && page.svg_url && (
+              <span className="rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                🔷 原生矢量
+              </span>
+            )}
+          </div>
+
           {page.generated_image_url ? (
             <>
               <img
@@ -1092,7 +2438,7 @@ const SlideRowCard: React.FC<RowProps> = ({
                   onClick={onOpenStudio}
                   className="flex-1 rounded-lg bg-indigo-600 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-500"
                 >
-                  进入精修工作台
+                  精修此页
                 </button>
                 <button
                   type="button"
@@ -1112,10 +2458,10 @@ const SlideRowCard: React.FC<RowProps> = ({
                 type="button"
                 disabled={disabled}
                 onClick={onGenerateSingle}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-amber-600 disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-45"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                单独生成本页
+                生成此页
               </button>
             </div>
           )}
@@ -1123,7 +2469,7 @@ const SlideRowCard: React.FC<RowProps> = ({
           {page.status === "generating" && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/90 backdrop-blur-xs">
               <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
-              <span className="text-xs font-bold text-indigo-700">Nano Banana 3 绘图中…</span>
+              <span className="text-xs font-bold text-indigo-700">AI 绘图中…</span>
             </div>
           )}
         </div>

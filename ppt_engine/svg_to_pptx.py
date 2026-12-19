@@ -28,6 +28,8 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Inches, Pt
 
+from .security import parse_safe_xml, sanitize_svg
+
 
 _NAMED_COLORS: dict[str, str] = {
     "white": "#FFFFFF",
@@ -447,11 +449,34 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
     i = 0
     cmd = ""
 
-    def _next_num() -> float:
+    def _next_num() -> Optional[float]:
         nonlocal i
-        val = float(tokens[i])
+        if i >= len(tokens) or tokens[i].isalpha():
+            return None
+        try:
+            val = float(tokens[i])
+        except ValueError:
+            i += 1
+            return None
         i += 1
         return val
+
+    def _next_flag() -> Optional[int]:
+        """Parse SVG arc single-digit flag (`0` or `1`), splitting compact forms like `0110`."""
+        nonlocal i
+        if i >= len(tokens) or tokens[i].isalpha():
+            return None
+        tok = tokens[i]
+        if tok[0] in ("0", "1"):
+            flag = int(tok[0])
+            rest = tok[1:]
+            if rest:
+                tokens[i] = rest
+            else:
+                i += 1
+            return flag
+        val = _next_num()
+        return None if val is None else (1 if int(round(val)) else 0)
 
     while i < len(tokens):
         tok = tokens[i]
@@ -479,8 +504,11 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
         up = cmd.upper()
 
         if up == "M":
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            nx, ny = _next_num(), _next_num()
+            if nx is None or ny is None:
+                break
+            x = nx + (cx if rel else 0.0)
+            y = ny + (cy if rel else 0.0)
             if len(cur_pts) >= 2:
                 subpaths.append((cur_pts, False))
             cur_pts = [(x, y)]
@@ -490,29 +518,41 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
             prev_cmd = cmd
             cmd = "l" if rel else "L"
         elif up == "L":
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            nx, ny = _next_num(), _next_num()
+            if nx is None or ny is None:
+                break
+            x = nx + (cx if rel else 0.0)
+            y = ny + (cy if rel else 0.0)
             cur_pts.append((x, y))
             cx, cy = x, y
             prev_ctrl = None
             prev_cmd = cmd
         elif up == "H":
-            x = _next_num() + (cx if rel else 0.0)
+            nx = _next_num()
+            if nx is None:
+                break
+            x = nx + (cx if rel else 0.0)
             cur_pts.append((x, cy))
             cx = x
             prev_ctrl = None
             prev_cmd = cmd
         elif up == "V":
-            y = _next_num() + (cy if rel else 0.0)
+            ny = _next_num()
+            if ny is None:
+                break
+            y = ny + (cy if rel else 0.0)
             cur_pts.append((cx, y))
             cy = y
             prev_ctrl = None
             prev_cmd = cmd
         elif up == "Q":
-            qx = _next_num() + (cx if rel else 0.0)
-            qy = _next_num() + (cy if rel else 0.0)
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            vals = [_next_num() for _ in range(4)]
+            if any(v is None for v in vals):
+                break
+            qx = vals[0] + (cx if rel else 0.0)  # type: ignore[operator]
+            qy = vals[1] + (cy if rel else 0.0)  # type: ignore[operator]
+            x = vals[2] + (cx if rel else 0.0)  # type: ignore[operator]
+            y = vals[3] + (cy if rel else 0.0)  # type: ignore[operator]
             for s_i in range(1, 9):
                 t = s_i / 8.0
                 mt = 1.0 - t
@@ -527,8 +567,11 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
                 qx, qy = 2 * cx - prev_ctrl[0], 2 * cy - prev_ctrl[1]
             else:
                 qx, qy = cx, cy
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            nx, ny = _next_num(), _next_num()
+            if nx is None or ny is None:
+                break
+            x = nx + (cx if rel else 0.0)
+            y = ny + (cy if rel else 0.0)
             for s_i in range(1, 9):
                 t = s_i / 8.0
                 mt = 1.0 - t
@@ -537,12 +580,15 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
             cx, cy = x, y
             prev_cmd = cmd
         elif up == "C":
-            x1 = _next_num() + (cx if rel else 0.0)
-            y1 = _next_num() + (cy if rel else 0.0)
-            x2 = _next_num() + (cx if rel else 0.0)
-            y2 = _next_num() + (cy if rel else 0.0)
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            vals = [_next_num() for _ in range(6)]
+            if any(v is None for v in vals):
+                break
+            x1 = vals[0] + (cx if rel else 0.0)  # type: ignore[operator]
+            y1 = vals[1] + (cy if rel else 0.0)  # type: ignore[operator]
+            x2 = vals[2] + (cx if rel else 0.0)  # type: ignore[operator]
+            y2 = vals[3] + (cy if rel else 0.0)  # type: ignore[operator]
+            x = vals[4] + (cx if rel else 0.0)  # type: ignore[operator]
+            y = vals[5] + (cy if rel else 0.0)  # type: ignore[operator]
             for s_i in range(1, 11):
                 t = s_i / 10.0
                 mt = 1.0 - t
@@ -557,10 +603,13 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
                 x1, y1 = 2 * cx - prev_ctrl[0], 2 * cy - prev_ctrl[1]
             else:
                 x1, y1 = cx, cy
-            x2 = _next_num() + (cx if rel else 0.0)
-            y2 = _next_num() + (cy if rel else 0.0)
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
+            vals = [_next_num() for _ in range(4)]
+            if any(v is None for v in vals):
+                break
+            x2 = vals[0] + (cx if rel else 0.0)  # type: ignore[operator]
+            y2 = vals[1] + (cy if rel else 0.0)  # type: ignore[operator]
+            x = vals[2] + (cx if rel else 0.0)  # type: ignore[operator]
+            y = vals[3] + (cy if rel else 0.0)  # type: ignore[operator]
             for s_i in range(1, 11):
                 t = s_i / 10.0
                 mt = 1.0 - t
@@ -574,11 +623,15 @@ def _parse_svg_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bo
             rx = _next_num()
             ry = _next_num()
             rot = _next_num()
-            large = int(round(_next_num()))
-            swp = int(round(_next_num()))
-            x = _next_num() + (cx if rel else 0.0)
-            y = _next_num() + (cy if rel else 0.0)
-            cur_pts.extend(_arc_to_points(cx, cy, rx, ry, rot, large, swp, x, y))
+            large = _next_flag()
+            swp = _next_flag()
+            nx = _next_num()
+            ny = _next_num()
+            if any(v is None for v in (rx, ry, rot, large, swp, nx, ny)):
+                break
+            x = nx + (cx if rel else 0.0)  # type: ignore[operator]
+            y = ny + (cy if rel else 0.0)  # type: ignore[operator]
+            cur_pts.extend(_arc_to_points(cx, cy, rx, ry, rot, large, swp, x, y))  # type: ignore[arg-type]
             cx, cy = x, y
             prev_ctrl = None
             prev_cmd = cmd
@@ -691,11 +744,11 @@ def add_svg_as_native_pptx_shapes(
     if cleaned_xml.startswith("```"):
         cleaned_xml = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*", "", cleaned_xml)
         cleaned_xml = re.sub(r"\s*```$", "", cleaned_xml)
-    root = ET.fromstring(cleaned_xml)
+    root = parse_safe_xml(sanitize_svg(cleaned_xml))
 
     vb_attr = root.attrib.get("viewBox") or root.attrib.get("viewbox")
     if vb_attr:
-        vb_nums = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", vb_attr)]
+        vb_nums = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", vb_attr)]
         vb_x, vb_y, vb_w, vb_h = (vb_nums if len(vb_nums) >= 4 else [0.0, 0.0, 1920.0, 1080.0])[:4]
     else:
         vb_x, vb_y = 0.0, 0.0
@@ -900,7 +953,7 @@ def add_svg_as_native_pptx_shapes(
             return
 
         if tag in ("polygon", "polyline"):
-            pts_raw = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", el.attrib.get("points", ""))]
+            pts_raw = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.attrib.get("points", ""))]
             pts = [(pts_raw[k], pts_raw[k + 1]) for k in range(0, len(pts_raw) - 1, 2)]
             if len(pts) < 2:
                 return
@@ -941,37 +994,65 @@ def add_svg_as_native_pptx_shapes(
             lines_data: list[tuple[str, float, float, bool, str]] = []  # (txt, gx, dy_svg, bold, hex)
 
             if tspans:
-                cur_y = ty0
-                for idx_t, ts in enumerate(tspans):
-                    t_str = "".join(ts.itertext()).strip()
-                    if not t_str:
-                        continue
-                    ts_props = _resolve_props(ts, props)
-                    ts_x = _parse_float(ts.attrib.get("x"), tx0)
-                    if "y" in ts.attrib:
-                        new_y = _parse_float(ts.attrib.get("y"), cur_y)
-                        dy_val = (new_y - cur_y) if idx_t > 0 else 0.0
-                        cur_y = new_y
-                    else:
-                        dy_val = _parse_float(ts.attrib.get("dy"), fs_svg * 1.35 if idx_t > 0 else 0.0)
-                        cur_y += dy_val
-                    gx_line, gy_line = _apply_pt(cur_xf, ts_x, cur_y)
-                    ts_fw = str(ts_props.get("font-weight", fw)).strip().lower()
-                    ts_bold = ts_fw in ("bold", "bolder", "600", "700", "800", "900")
-                    tc, _ = _parse_color_and_alpha(ts_props.get("fill", text_hex))
-                    lines_data.append(
-                        (
-                            t_str,
-                            gx_line,
-                            dy_val * _affine_scale(cur_xf),
-                            ts_bold,
-                            tc if (tc and tc.startswith("#")) else text_hex,
-                        )
-                    )
-                if not lines_data:
-                    return
-                _, base_gy = _apply_pt(cur_xf, tx0, ty0 + _parse_float(tspans[0].attrib.get("dy"), 0.0))
-                base_gx = lines_data[0][1]
+                # Preserve inline mixed text (el.text + tspan + tail) when tspans share one line
+                has_mixed_inline = bool((el.text or "").strip()) or any((ts.tail or "").strip() for ts in tspans)
+                has_line_break_tspan = any(("y" in ts.attrib or "dy" in ts.attrib or "x" in ts.attrib) for ts in tspans)
+                if has_mixed_inline and not has_line_break_tspan:
+                    combined = " ".join("".join(el.itertext()).split()).strip()
+                    if not combined:
+                        return
+                    base_gx, base_gy = _apply_pt(cur_xf, tx0, ty0)
+                    lines_data.append((combined, base_gx, 0.0, is_bold, text_hex))
+                else:
+                    cur_y = ty0
+                    first_gx: Optional[float] = None
+                    first_gy: Optional[float] = None
+                    if (el.text or "").strip():
+                        gx_lead, gy_lead = _apply_pt(cur_xf, tx0, cur_y)
+                        first_gx, first_gy = gx_lead, gy_lead
+                        lines_data.append((el.text.strip(), gx_lead, 0.0, is_bold, text_hex))
+                    for ts in tspans:
+                        t_str = "".join(ts.itertext()).strip()
+                        tail_str = (ts.tail or "").strip()
+                        is_first = len(lines_data) == 0
+                        if not t_str and not tail_str:
+                            continue
+                        if t_str:
+                            ts_props = _resolve_props(ts, props)
+                            ts_x = _parse_float(ts.attrib.get("x"), tx0)
+                            if "y" in ts.attrib:
+                                new_y = _parse_float(ts.attrib.get("y"), cur_y)
+                                dy_val = 0.0 if is_first else (new_y - cur_y)
+                                cur_y = new_y
+                            else:
+                                dy_val = _parse_float(ts.attrib.get("dy"), 0.0 if is_first else fs_svg * 1.35)
+                                cur_y += dy_val
+                            gx_line, gy_line = _apply_pt(cur_xf, ts_x, cur_y)
+                            if first_gx is None:
+                                first_gx, first_gy = gx_line, gy_line
+                            ts_fw = str(ts_props.get("font-weight", fw)).strip().lower()
+                            ts_bold = ts_fw in ("bold", "bolder", "600", "700", "800", "900")
+                            tc, _ = _parse_color_and_alpha(ts_props.get("fill", text_hex))
+                            lines_data.append(
+                                (
+                                    t_str,
+                                    gx_line,
+                                    dy_val * _affine_scale(cur_xf),
+                                    ts_bold,
+                                    tc if (tc and tc.startswith("#")) else text_hex,
+                                )
+                            )
+                        if tail_str:
+                            if lines_data:
+                                prev_t, prev_gx, prev_dy, prev_b, prev_hex = lines_data[-1]
+                                lines_data[-1] = (f"{prev_t} {tail_str}".strip(), prev_gx, prev_dy, prev_b, prev_hex)
+                            else:
+                                gx_tail, gy_tail = _apply_pt(cur_xf, tx0, cur_y)
+                                first_gx, first_gy = gx_tail, gy_tail
+                                lines_data.append((tail_str, gx_tail, 0.0, is_bold, text_hex))
+                    if not lines_data or first_gx is None or first_gy is None:
+                        return
+                    base_gx, base_gy = first_gx, first_gy
             else:
                 raw_txt = " ".join("".join(el.itertext()).split()).strip()
                 if not raw_txt:

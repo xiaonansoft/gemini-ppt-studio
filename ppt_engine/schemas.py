@@ -8,6 +8,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from .models_v2 import PageV2Fields, ProjectV2Fields
+
 
 PageRole = Literal["封面页", "目录页", "章节过渡页", "正文页", "结束页"]
 ConcreteRenderMode = Literal["vector_svg", "hybrid_layered", "raster_editable"]
@@ -71,6 +73,7 @@ class VisualAsset(BaseModel):
         default_factory=list, description="[ymin, xmin, ymax, xmax] normalized 0~1000"
     )
     cropped_path: Optional[str] = None
+    enabled: bool = True
 
 
 class ContainerInfo(BaseModel):
@@ -88,7 +91,7 @@ class TextRun(BaseModel):
 class OCRTextItem(BaseModel):
     id: str = Field(default_factory=lambda: f"txt-{uuid.uuid4().hex[:8]}")
     original_text: str
-    new_text: str = ""
+    new_text: Optional[str] = None
     bounding_box: list[int] = Field(
         description="[ymin, xmin, ymax, xmax] normalized 0~1000"
     )
@@ -104,7 +107,7 @@ class OCRTextItem(BaseModel):
     runs: Optional[list[TextRun]] = None
 
     def model_post_init(self, __context) -> None:
-        if not self.new_text:
+        if self.new_text is None:
             self.new_text = self.original_text
 
 
@@ -121,6 +124,19 @@ class DeckOptions(BaseModel):
     is_solid_background: bool = False
     bg_image_path: Optional[str] = None
     seed: Optional[int] = None
+
+
+class TrialDraft(BaseModel):
+    """Non-destructive sandbox draft for testing style/aspect/brand changes before saving."""
+
+    id: str = Field(default_factory=lambda: f"trial_{uuid.uuid4().hex[:8]}")
+    created_at: float = Field(default_factory=time.time)
+    page_ids: list[str] = Field(default_factory=list)
+    options: DeckOptions = Field(default_factory=DeckOptions)
+    brand_kit_id: Optional[str] = None
+    style_gene: Optional[StyleGene] = None
+    images: dict[str, str] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class SlideLayerPlan(BaseModel):
@@ -148,7 +164,7 @@ class SlideLayerPlan(BaseModel):
     )
 
 
-class SlideCard(BaseModel):
+class SlideCard(PageV2Fields):
     id: str = Field(default_factory=lambda: f"slide-{uuid.uuid4().hex[:10]}")
     type: Literal["text", "image"] = "text"
     page_role: Optional[PageRole] = None
@@ -163,6 +179,9 @@ class SlideCard(BaseModel):
     generated_image_path: Optional[str] = None
     erased_image_path: Optional[str] = None
     svg_path: Optional[str] = None
+    native_svg_key: Optional[str] = None
+    native_svg_path: Optional[str] = None
+    template_spec: Optional[dict[str, Any]] = None
     bg_image_path: Optional[str] = None
     asset_paths: list[str] = Field(default_factory=list)
     extracted_assets: list[VisualAsset] = Field(default_factory=list)
@@ -171,7 +190,7 @@ class SlideCard(BaseModel):
     error: Optional[str] = None
 
 
-class Project(BaseModel):
+class Project(ProjectV2Fields):
     id: str = Field(default_factory=lambda: f"proj-{uuid.uuid4().hex[:10]}")
     name: str = "未命名演示文稿"
     created_at: float = Field(default_factory=time.time)
@@ -180,6 +199,8 @@ class Project(BaseModel):
     options: DeckOptions = Field(default_factory=DeckOptions)
     style_gene: Optional[StyleGene] = None
     pages: list[SlideCard] = Field(default_factory=list)
+    trial_drafts: list[dict[str, Any]] = Field(default_factory=list)
+    previous_saved_snapshot: Optional[dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------------------

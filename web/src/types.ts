@@ -1,6 +1,7 @@
 export type PageRole = "封面页" | "目录页" | "章节过渡页" | "正文页" | "结束页";
 export type ConcreteRenderMode = "vector_svg" | "hybrid_layered" | "raster_editable";
 export type RenderMode = "auto" | ConcreteRenderMode;
+import type { DeckQAReport, EditableLayerBox, SlideVersion } from "./types_v2";
 export type AspectRatio = "16:9" | "4:3" | "1:1" | "9:16" | "3:4" | "21:9";
 export type ImageSize = "1K" | "2K" | "4K";
 export type ThinkingLevel = "minimal" | "medium" | "high";
@@ -8,7 +9,7 @@ export type ThinkingLevel = "minimal" | "medium" | "high";
 export interface SlideLayerPlan {
   recommended_mode: ConcreteRenderMode;
   layer_summary: string;
-  illustration_placement: "none" | "left" | "right" | "top" | "center";
+  illustration_placement: "none" | "left" | "right" | "top" | "center_hero";
   transparent_asset_prompt: string;
   native_components: string[];
 }
@@ -47,6 +48,22 @@ export interface VisualAsset {
   bounding_box: number[];
   cropped_path?: string | null;
   cropped_url?: string | null;
+  enabled?: boolean;
+}
+
+export interface SlideComment {
+  id: string;
+  author: string;
+  text: string;
+  resolved: boolean;
+  created_at: number;
+}
+
+export interface ExportHistoryItem {
+  filename: string;
+  size_bytes: number;
+  created_at: number;
+  download_url: string;
 }
 
 export interface TextRun {
@@ -103,6 +120,7 @@ export interface SlideCard {
   erased_image_url?: string | null;
   svg_path?: string | null;
   svg_url?: string | null;
+  template_spec?: TemplateSlideSpec | null;
   hybrid_spec?: Record<string, any> | null;
   reconstruct_spec?: Record<string, any> | null;
   bg_image_path?: string | null;
@@ -113,6 +131,34 @@ export interface SlideCard {
   ocr_items: OCRTextItem[];
   status: "idle" | "generating" | "done" | "error";
   error?: string | null;
+  speaker_notes?: string;
+  resolved_render_mode?: string | null;
+  render_mode_reason?: string;
+  history?: SlideVersion[];
+  active_version_id?: string | null;
+  editable_boxes?: EditableLayerBox[];
+  qa_warnings?: string[];
+  content_dirty?: boolean;
+  comments?: SlideComment[];
+}
+
+export interface TrialDraft {
+  id: string;
+  created_at: number;
+  page_ids: string[];
+  options: DeckOptions;
+  brand_kit_id?: string | null;
+  style_gene?: StyleGene | null;
+  images: Record<string, string>;
+  image_urls?: Record<string, string>;
+  summary?: {
+    preset_style?: string;
+    aspect_ratio?: string;
+    image_size?: string;
+    use_smart_color?: boolean;
+    brand_kit_id?: string | null;
+    pages?: { page_id: string; title: string; resolved_render_mode?: string; render_mode_reason?: string; error?: string }[];
+  };
 }
 
 export interface Project {
@@ -124,6 +170,12 @@ export interface Project {
   options: DeckOptions;
   style_gene?: StyleGene | null;
   pages: SlideCard[];
+  brand_kit_id?: string | null;
+  anchor_page_ids?: string[];
+  anchor_locked?: boolean;
+  qa_report?: DeckQAReport | null;
+  trial_drafts?: TrialDraft[];
+  previous_saved_snapshot?: { options: DeckOptions; brand_kit_id?: string | null } | null;
 }
 
 export interface CuratedPalette {
@@ -151,6 +203,7 @@ export interface MaskedSettings {
   ark_text_model: string;
   ark_vision_model: string;
   ark_image_model: string;
+  allow_cross_provider_ocr?: boolean;
   stagger_seconds: number;
   max_concurrency: number;
   data_dir: string;
@@ -171,6 +224,44 @@ export interface MetaPayload {
     image: string[];
   };
   settings: MaskedSettings;
+}
+
+export type TemplateLayoutId =
+  | "cover_hero"
+  | "toc_grid"
+  | "section_divider"
+  | "kpi_cards_3"
+  | "comparison_table"
+  | "process_timeline"
+  | "split_media_text"
+  | "closing_cta";
+
+export interface TemplateSlideSpec {
+  layout_id: TemplateLayoutId;
+  theme_id: string;
+  header: {
+    kicker: string;
+    title: string;
+    subtitle: string;
+  };
+  slots: {
+    cards: { metric: string; label: string; detail: string }[];
+    bullets: string[];
+    table: { headers: string[]; rows: string[][] };
+    steps: { step: string; title: string; detail: string }[];
+    illustration: {
+      enabled: boolean;
+      prompt: string;
+      placement: "left" | "right";
+      asset_path?: string | null;
+      asset_url?: string | null;
+    };
+    meta_line: string;
+    section_num: string;
+    callout: string;
+  };
+  footer_note: string;
+  speaker_notes: string;
 }
 
 export interface JobState {

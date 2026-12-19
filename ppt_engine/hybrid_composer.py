@@ -164,8 +164,29 @@ def _is_dark_canvas(hex_color: str) -> bool:
     return (0.299 * r + 0.587 * g + 0.114 * b) < 110
 
 
+def _safe_box(raw_box: Any, default: list[int]) -> list[int]:
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) < 4:
+        return list(default)
+    vals: list[int] = []
+    for i in range(4):
+        try:
+            vals.append(max(0, min(1000, int(round(float(raw_box[i]))))))
+        except (TypeError, ValueError):
+            vals.append(default[i])
+    y1, x1, y2, x2 = vals
+    if y1 > y2:
+        y1, y2 = y2, y1
+    if x1 > x2:
+        x1, x2 = x2, x1
+    if y2 == y1:
+        y2 = min(1000, y1 + 10)
+    if x2 == x1:
+        x2 = min(1000, x1 + 10)
+    return [y1, x1, y2, x2]
+
+
 def _pick_slot_aspect(box: list[int], slide_w_in: float = 13.333, slide_h_in: float = 7.5) -> str:
-    y1, x1, y2, x2 = box
+    y1, x1, y2, x2 = _safe_box(box, [200, 40, 620, 460])
     w_phys = max(1.0, (x2 - x1) / 1000.0 * slide_w_in)
     h_phys = max(1.0, (y2 - y1) / 1000.0 * slide_h_in)
     ratio = w_phys / h_phys
@@ -216,9 +237,12 @@ def generate_hybrid_layered_slide(
     spec_dict = blueprint.model_dump()
     spec_dict["palette"] = palette.model_dump()
 
+    from .export_pptx import slide_dimensions_inches as _sdi
+
+    deck_w_in, deck_h_in = _sdi(options.aspect_ratio)
     for idx, illus in enumerate(spec_dict.get("illustrations", [])):
-        box = illus.get("box") or [200, 40, 620, 460]
-        slot_aspect = _pick_slot_aspect(box)
+        box = _safe_box(illus.get("box"), [200, 40, 620, 460])
+        slot_aspect = _pick_slot_aspect(box, slide_w_in=deck_w_in, slide_h_in=deck_h_in)
         strict_rgba_prompt = (
             f"{illus['transparent_prompt'].strip()}\n"
             "CRITICAL OUTPUT RULES: Render ONLY the isolated 3D/2.5D subject on a 100% pure transparent alpha background. "
@@ -375,8 +399,7 @@ def add_hybrid_slide_to_pptx(
 
     # 3. True-Transparent RGBA Illustration Layers + Native Callout Pills
     for illus in hybrid_spec.get("illustrations", []):
-        box = illus.get("box") or [170, 36, 610, 460]
-        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in box[:4]]
+        y1, x1, y2, x2 = _safe_box(illus.get("box"), [170, 36, 610, 460])
         slot_x, slot_y = _x(x1), _y(y1)
         slot_w, slot_h = max(0.8, _x(x2 - x1)), max(0.8, _y(y2 - y1))
 
@@ -392,8 +415,8 @@ def add_hybrid_slide_to_pptx(
 
         rgba_path = illus.get("rgba_path")
         if rgba_path and Path(rgba_path).exists():
-            im = Image.open(rgba_path)
-            iw, ih = max(1, im.width), max(1, im.height)
+            with Image.open(rgba_path) as im:
+                iw, ih = max(1, im.width), max(1, im.height)
             pad_in = 0.12
             avail_w = max(0.4, slot_w - 2 * pad_in)
             avail_h = max(0.4, slot_h - 2 * pad_in - (0.24 if illus.get("caption") else 0.0))
@@ -458,12 +481,12 @@ def add_hybrid_slide_to_pptx(
 
     # 4. 100% Native PowerPoint `<a:tbl>` Tables
     for tbl_spec in hybrid_spec.get("tables", []):
-        headers: list[str] = [str(h).strip() for h in (tbl_spec.get("headers") or []) if str(h).strip()]
+        raw_headers = tbl_spec.get("headers") or []
+        headers: list[str] = [str(h).strip() for h in raw_headers]
         rows: list[list[str]] = tbl_spec.get("rows") or []
         if not headers:
             continue
-        box = tbl_spec.get("box") or [175, 490, 610, 964]
-        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in box[:4]]
+        y1, x1, y2, x2 = _safe_box(tbl_spec.get("box"), [175, 490, 610, 964])
         tx, ty = _x(x1), _y(y1)
         tw, th = max(1.5, _x(x2 - x1)), max(0.8, _y(y2 - y1))
 
@@ -653,8 +676,7 @@ def add_hybrid_slide_to_pptx(
     # 6. Optional Native Footer Bar
     fbar = hybrid_spec.get("footer_bar")
     if isinstance(fbar, dict) and (fbar.get("text") or "").strip():
-        fbox = fbar.get("box") or [908, 36, 956, 964]
-        fy1, fx1, fy2, fx2 = [max(0, min(1000, int(v))) for v in fbox[:4]]
+        fy1, fx1, fy2, fx2 = _safe_box(fbar.get("box"), [908, 36, 956, 964])
         is_warn = fbar.get("variant") == "warning"
         f_shp = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -774,12 +796,15 @@ def render_hybrid_preview_png(
 
     # Illustrations (RGBA Alpha Composite!)
     for illus in hybrid_spec.get("illustrations", []):
-        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in (illus.get("box") or [170, 36, 610, 460])[:4]]
+        y1, x1, y2, x2 = _safe_box(illus.get("box"), [170, 36, 610, 460])
         sx1, sy1, sx2, sy2 = _px(x1), _py(y1), _px(x2), _py(y2)
+        if sx2 <= sx1 + 4 or sy2 <= sy1 + 4:
+            continue
         dr.rounded_rectangle([sx1, sy1, sx2, sy2], radius=14, fill=alt_rgb, outline=border_rgb, width=2)
         rgba_p = illus.get("rgba_path")
         if rgba_p and Path(rgba_p).exists():
-            cut = Image.open(rgba_p).convert("RGBA")
+            with Image.open(rgba_p) as raw_im:
+                cut = raw_im.convert("RGBA")
             avail_w = max(40, sx2 - sx1 - 32)
             avail_h = max(40, sy2 - sy1 - (56 if illus.get("caption") else 32))
             sc = min(avail_w / max(1, cut.width), avail_h / max(1, cut.height))
@@ -792,12 +817,15 @@ def render_hybrid_preview_png(
             dr.text((sx1 + 20, sy2 - 32), illus["caption"][:36], font=f_small, fill=muted_rgb)
         for co in illus.get("callouts") or []:
             cbox = co.get("box") or []
-            if len(cbox) == 4 and co.get("label"):
-                cy1, cx1, cy2, cx2 = cbox
-                dr.rounded_rectangle([_px(cx1), _py(cy1), _px(cx2), _py(cy2)], radius=12, fill=card_rgb, outline=main_rgb, width=2)
+            if len(cbox) >= 4 and co.get("label"):
+                cy1, cx1, cy2, cx2 = _safe_box(cbox, [200, 100, 250, 260])
+                rx1, ry1, rx2, ry2 = _px(cx1), _py(cy1), _px(cx2), _py(cy2)
+                if rx2 <= rx1 + 4 or ry2 <= ry1 + 4:
+                    continue
+                dr.rounded_rectangle([rx1, ry1, rx2, ry2], radius=12, fill=card_rgb, outline=main_rgb, width=2)
                 lbl_s = str(co["label"]).strip()
                 f_co = _load_cjk_font(14) if len(lbl_s) > 18 else f_small
-                dr.text((_px(cx1) + 12, _py(cy1) + 8), lbl_s[:30], font=f_co, fill=ink_rgb)
+                dr.text((rx1 + 12, ry1 + 8), lbl_s[:30], font=f_co, fill=ink_rgb)
 
     # Tables (proportional column widths + dynamic row heights)
     for tbl in hybrid_spec.get("tables", []):
@@ -805,11 +833,13 @@ def render_hybrid_preview_png(
         rows = tbl.get("rows") or []
         if not headers:
             continue
-        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in (tbl.get("box") or [175, 490, 610, 964])[:4]]
+        y1, x1, y2, x2 = _safe_box(tbl.get("box"), [175, 490, 610, 964])
         tx1, ty1, tx2, ty2 = _px(x1), _py(y1), _px(x2), _py(y2)
         if tbl.get("section_title"):
             dr.text((tx1, ty1), tbl["section_title"][:42], font=f_sec, fill=(255, 255, 255) if dark else main_rgb)
             ty1 += 34
+        if tx2 <= tx1 + 20 or ty2 <= ty1 + 20:
+            continue
         n_cols = len(headers)
         t_width = max(120, tx2 - tx1)
         col_wts = []
@@ -824,60 +854,66 @@ def render_hybrid_preview_png(
         total_chars = sum(len(str(v)) for r in rows for v in r)
         f_cell = _load_cjk_font(13) if total_chars > 200 else (_load_cjk_font(14) if total_chars > 130 else f_small)
         line_h = 17 if total_chars > 200 else 19
-        hdr_h = 38
+        hdr_h = min(38, max(18, (ty2 - ty1) // 2)) if rows else min(38, max(18, ty2 - ty1))
         dr.rectangle([tx1, ty1, tx2, ty1 + hdr_h], fill=main_rgb)
         for c_i, h_str in enumerate(headers):
-            dr.text((col_xs[c_i] + 10, ty1 + (hdr_h - 18) // 2), str(h_str)[:20], font=f_small, fill=(255, 255, 255))
+            dr.text((col_xs[c_i] + 10, ty1 + max(2, (hdr_h - 18) // 2)), str(h_str)[:20], font=f_small, fill=(255, 255, 255))
 
-        avail_rows_h = max(60, ty2 - (ty1 + hdr_h))
-        # Wrap all cells first so row heights distribute proportionally to line counts
-        wrapped_rows: list[list[list[str]]] = []
-        row_line_counts: list[int] = []
-        for r_vals in rows:
-            r_wrapped: list[list[str]] = []
-            max_lines = 1
-            for c_i in range(n_cols):
-                val = str(r_vals[c_i]).strip() if c_i < len(r_vals) else ""
-                w_lines = _wrap_text_px(dr, val, f_cell, max(36, col_ws[c_i] - 18))[:5]
-                r_wrapped.append(w_lines)
-                max_lines = max(max_lines, len(w_lines))
-            wrapped_rows.append(r_wrapped)
-            row_line_counts.append(max(1, max_lines))
+        avail_rows_h = max(0, ty2 - (ty1 + hdr_h))
+        if rows and avail_rows_h > 4:
+            # Wrap all cells first so row heights distribute proportionally to line counts
+            wrapped_rows: list[list[list[str]]] = []
+            row_line_counts: list[int] = []
+            for r_vals in rows:
+                r_wrapped: list[list[str]] = []
+                max_lines = 1
+                for c_i in range(n_cols):
+                    val = str(r_vals[c_i]).strip() if c_i < len(r_vals) else ""
+                    w_lines = _wrap_text_px(dr, val, f_cell, max(36, col_ws[c_i] - 18))[:5]
+                    r_wrapped.append(w_lines)
+                    max_lines = max(max_lines, len(w_lines))
+                wrapped_rows.append(r_wrapped)
+                row_line_counts.append(max(1, max_lines))
 
-        lc_sum = sum(row_line_counts) or 1
-        ry_cursor = ty1 + hdr_h
-        for r_idx, r_wrapped in enumerate(wrapped_rows):
-            rh_px = (ty2 - ry_cursor) if r_idx == len(wrapped_rows) - 1 else max(30, int(round(avail_rows_h * row_line_counts[r_idx] / lc_sum)))
-            ry_bot = min(ty2, ry_cursor + rh_px)
-            dr.rectangle([tx1, ry_cursor, tx2, ry_bot], fill=card_rgb if r_idx % 2 == 0 else alt_rgb, outline=border_rgb, width=1)
-            for c_i in range(1, n_cols):
-                dr.line([col_xs[c_i], ty1, col_xs[c_i], ry_bot], fill=border_rgb, width=1)
-            for c_i, w_lines in enumerate(r_wrapped):
-                max_fit = max(1, (ry_bot - ry_cursor - 10) // line_h)
-                c_fill_txt = main_rgb if (c_i == 0 and not dark) else body_rgb
-                for l_i, ln_s in enumerate(w_lines[:max_fit]):
-                    dr.text((col_xs[c_i] + 10, ry_cursor + 6 + l_i * line_h), ln_s, font=f_cell, fill=c_fill_txt)
-            ry_cursor = ry_bot
+            lc_sum = sum(row_line_counts) or 1
+            ry_cursor = ty1 + hdr_h
+            for r_idx, r_wrapped in enumerate(wrapped_rows):
+                if ry_cursor >= ty2:
+                    break
+                rh_px = (ty2 - ry_cursor) if r_idx == len(wrapped_rows) - 1 else max(16, int(round(avail_rows_h * row_line_counts[r_idx] / lc_sum)))
+                ry_bot = max(ry_cursor + 1, min(ty2, ry_cursor + rh_px))
+                dr.rectangle([tx1, ry_cursor, tx2, ry_bot], fill=card_rgb if r_idx % 2 == 0 else alt_rgb, outline=border_rgb, width=1)
+                for c_i in range(1, n_cols):
+                    dr.line([col_xs[c_i], ty1, col_xs[c_i], ry_bot], fill=border_rgb, width=1)
+                for c_i, w_lines in enumerate(r_wrapped):
+                    max_fit = max(1, (ry_bot - ry_cursor - 10) // line_h)
+                    c_fill_txt = main_rgb if (c_i == 0 and not dark) else body_rgb
+                    for l_i, ln_s in enumerate(w_lines[:max_fit]):
+                        dr.text((col_xs[c_i] + 10, ry_cursor + 6 + l_i * line_h), ln_s, font=f_cell, fill=c_fill_txt)
+                ry_cursor = ry_bot
 
     # Cards
     for card in hybrid_spec.get("cards", []):
         box = card.get("box") or []
         if len(box) < 4:
             continue
-        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in box[:4]]
+        y1, x1, y2, x2 = _safe_box(box, [635, 36, 895, 330])
         cx1, cy1, cx2, cy2 = _px(x1), _py(y1), _px(x2), _py(y2)
+        if cx2 <= cx1 + 8 or cy2 <= cy1 + 8:
+            continue
         var = card.get("variant", "default")
-        c_bg = (254, 242, 242) if (var == "warning" and not dark) else (tint_rgb if var == "primary" else card_rgb)
+        c_bg = ((69, 10, 10) if dark else (254, 242, 242)) if var == "warning" else (tint_rgb if var == "primary" else card_rgb)
         c_bd = (220, 38, 38) if var == "warning" else (main_rgb if var == "primary" else border_rgb)
         c_ac = (220, 38, 38) if var == "warning" else (accent_rgb if var == "primary" else main_rgb)
         dr.rounded_rectangle([cx1, cy1, cx2, cy2], radius=14, fill=c_bg, outline=c_bd, width=2)
-        dr.rectangle([cx1 + 12, cy1, cx2 - 12, cy1 + 5], fill=c_ac)
+        if cx2 - cx1 > 28:
+            dr.rectangle([cx1 + 12, cy1, cx2 - 12, min(cy2, cy1 + 5)], fill=c_ac)
 
         tx_cursor = cx1 + 18
         badge = (card.get("badge") or "").strip()
-        if badge:
-            bw = min((cx2 - cx1) // 2, max(48, len(badge) * 18 + 20))
-            dr.rounded_rectangle([cx1 + 16, cy1 + 14, cx1 + 16 + bw, cy1 + 44], radius=8, fill=c_ac)
+        if badge and cx2 - cx1 > 48:
+            bw = max(12, min(cx2 - cx1 - 24, max(48, len(badge) * 18 + 20)))
+            dr.rounded_rectangle([cx1 + 16, cy1 + 14, cx1 + 16 + bw, min(cy2, cy1 + 44)], radius=8, fill=c_ac)
             dr.text((cx1 + 26, cy1 + 19), badge[:12], font=f_small, fill=(255, 255, 255))
             tx_cursor = cx1 + 26 + bw
         if card.get("title"):
@@ -893,8 +929,11 @@ def render_hybrid_preview_png(
 
     fbar = hybrid_spec.get("footer_bar")
     if isinstance(fbar, dict) and fbar.get("text"):
-        fy1, fx1, fy2, fx2 = (fbar.get("box") or [908, 36, 956, 964])[:4]
-        dr.rounded_rectangle([_px(fx1), _py(fy1), _px(fx2), _py(fy2)], radius=10, fill=tint_rgb, outline=main_rgb, width=2)
+        fy1, fx1, fy2, fx2 = _safe_box(fbar.get("box"), [908, 36, 956, 964])
+        is_warn = fbar.get("variant") == "warning"
+        fb_fill = ((69, 10, 10) if dark else (254, 242, 242)) if is_warn else tint_rgb
+        fb_outline = (220, 38, 38) if is_warn else main_rgb
+        dr.rounded_rectangle([_px(fx1), _py(fy1), _px(fx2), _py(fy2)], radius=10, fill=fb_fill, outline=fb_outline, width=2)
         dr.text((_px(fx1) + 20, _py(fy1) + 10), fbar["text"][:76], font=f_body, fill=ink_rgb)
 
     out_buf = io.BytesIO()

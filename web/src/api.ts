@@ -8,6 +8,7 @@ import type {
   PageRole,
   Project,
   RenderMode,
+  TemplateSlideSpec,
 } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -41,6 +42,7 @@ export const api = {
     ark_text_model?: string;
     ark_vision_model?: string;
     ark_image_model?: string;
+    allow_cross_provider_ocr?: boolean;
     stagger_seconds?: number;
     max_concurrency?: number;
   }) =>
@@ -116,12 +118,44 @@ export const api = {
 
   patchProject: (
     id: string,
-    payload: { name?: string; global_blueprint?: string; options?: DeckOptions }
+    payload: { name?: string; global_blueprint?: string; options?: DeckOptions; brand_kit_id?: string | null }
   ) =>
     request<Project>(`/api/projects/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+
+  createTrialDraft: (
+    projectId: string,
+    payload: {
+      page_ids?: string[];
+      options?: DeckOptions;
+      brand_kit_id?: string | null;
+      style_gene?: Record<string, any> | null;
+    }
+  ) =>
+    request<{ draft: any; project: Project }>(`/api/projects/${projectId}/trial-drafts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  applyTrialDraft: (projectId: string, trialId: string, pageIds?: string[]) =>
+    request<Project>(`/api/projects/${projectId}/trial-drafts/${trialId}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trial_id: trialId, page_ids: pageIds, save_snapshot: true }),
+    }),
+
+  revertSavedOptions: (projectId: string) =>
+    request<Project>(`/api/projects/${projectId}/revert-options`, {
+      method: "POST",
+    }),
+
+  deleteTrialDraft: (projectId: string, trialId: string) =>
+    request<Project>(`/api/projects/${projectId}/trial-drafts/${trialId}`, {
+      method: "DELETE",
     }),
 
   deleteProject: (id: string) =>
@@ -181,6 +215,7 @@ export const api = {
       title?: string;
       content?: string;
       custom_prompt?: string;
+      speaker_notes?: string;
       transparent_asset_prompt?: string;
       clear_generated?: boolean;
     }
@@ -191,9 +226,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  applyLayerModes: (projectId: string) =>
-    request<Project>(`/api/projects/${projectId}/apply-layer-modes`, {
-      method: "POST",
+  patchOcrFlags: (
+    projectId: string,
+    pageId: string,
+    items: { id: string; is_artistic: boolean }[]
+  ) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/ocr-flags`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
     }),
 
   deletePage: (projectId: string, pageId: string) =>
@@ -217,6 +258,53 @@ export const api = {
     });
   },
 
+  deletePageAsset: (projectId: string, pageId: string, assetIndex: number) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/assets/${assetIndex}`, {
+      method: "DELETE",
+    }),
+
+  toggleExtractedAsset: (projectId: string, pageId: string, assetIndex: number, enabled: boolean) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/extracted-assets/${assetIndex}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    }),
+
+  aiRewritePage: (
+    projectId: string,
+    pageId: string,
+    payload: { action: "concise" | "executive" | "to_table" | "add_notes" | "custom"; instruction?: string }
+  ) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/ai-rewrite`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  addPageComment: (projectId: string, pageId: string, author: string, text: string) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ author, text }),
+    }),
+
+  patchPageComment: (projectId: string, pageId: string, commentId: string, resolved: boolean) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/comments/${commentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolved }),
+    }),
+
+  deletePageComment: (projectId: string, pageId: string, commentId: string) =>
+    request<Project>(`/api/projects/${projectId}/pages/${pageId}/comments/${commentId}`, {
+      method: "DELETE",
+    }),
+
+  listExports: (projectId: string) =>
+    request<{ items: { filename: string; size_bytes: number; created_at: number; download_url: string }[] }>(
+      `/api/projects/${projectId}/exports`
+    ),
+
   startGenerate: (
     projectId: string,
     payload: { page_ids?: string[]; regenerate_existing?: boolean } = {}
@@ -230,7 +318,7 @@ export const api = {
   startExport: (
     projectId: string,
     payload: {
-      mode: "native_layered_pptx" | "editable_pptx" | "reconstruct_pptx" | "image_pptx" | "pdf";
+      mode: "native_layered_pptx" | "editable_pptx" | "native_restyle_pptx" | "poster_layer_pptx" | "reconstruct_pptx" | "template_pptx" | "image_pptx" | "pdf" | "delivery_pack";
       page_ids?: string[];
       use_ai_inpaint?: boolean;
     }
@@ -245,9 +333,6 @@ export const api = {
 
   cancelJob: (jobId: string) =>
     request<JobState>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
-
-  getActiveJob: (projectId: string) =>
-    request<{ job: JobState | null }>(`/api/projects/${projectId}/active-job`),
 
   runOcr: (projectId: string, pageId: string, force = false) =>
     request<{ items: OCRTextItem[]; project: Project }>(
@@ -306,6 +391,22 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ transparent_prompt: transparentPrompt }),
     }),
+
+  generateTemplateSpec: (projectId: string, pageId: string) =>
+    request<{ project: Project; template_spec: TemplateSlideSpec; warnings: string[] }>(
+      `/api/projects/${projectId}/pages/${pageId}/template-spec`,
+      { method: "POST" }
+    ),
+
+  updateTemplateSpec: (projectId: string, pageId: string, spec: TemplateSlideSpec) =>
+    request<{ project: Project; template_spec: TemplateSlideSpec; warnings: string[] }>(
+      `/api/projects/${projectId}/pages/${pageId}/template-spec`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(spec),
+      }
+    ),
 
   reconstructLayer: (projectId: string, pageId: string, extraHint = "") =>
     request<Project>(`/api/projects/${projectId}/pages/${pageId}/reconstruct-layer`, {

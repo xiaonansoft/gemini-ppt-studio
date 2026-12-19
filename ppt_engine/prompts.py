@@ -202,6 +202,8 @@ def infer_slide_layer_plan(
     valid_modes = ("vector_svg", "hybrid_layered", "raster_editable")
     if explicit_mode in valid_modes:
         mode: ConcreteRenderMode = explicit_mode  # type: ignore[assignment]
+    elif explicit_transparent_prompt.strip():
+        mode = "hybrid_layered"
     elif page_role == "封面页" or has_scenic_photo:
         mode = "raster_editable"
     elif page_role in ("目录页", "章节过渡页", "结束页"):
@@ -581,13 +583,13 @@ def build_slide_generation_prompt(
 # ---------------------------------------------------------------------------
 
 
-def build_section_divider_reuse_prompt(title: str, content: str) -> str:
+def build_section_divider_reuse_prompt(title: str, content: str, aspect_ratio: str = "16:9") -> str:
     return f"""请编辑提供的「章节过渡页母版」图片，**仅替换文字内容**。
 要求：
 1. 100% 保留母版的背景、插画、配色、光影、字体风格、排版位置与装饰元素，绝不重新设计，不新增多余元素。
 2. 彻底删除母版中原有的旧章节编号、旧标题与旧副标题，完整替换为下方当前页的新文案；未提供的文字不要保留或编造。
 3. 【章节序号同步替换】：必须根据当前页标题/正文识别新的章节数字或序号（如 02、03、第二章、Part 3），替换母版中对应的超大编号；若无编号则移除旧编号。
-4. 按文字长度微调字号以适配原布局，输出完整 16:9 高清图片。
+4. 按文字长度微调字号以适配原布局，输出完整 {aspect_ratio} 高清图片。
 
 当前页标题：{title.strip()}
 当前页正文：{content.strip()}"""

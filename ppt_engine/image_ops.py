@@ -995,12 +995,8 @@ def composite_erased_with_antihallucination(
             w3 = outlier_w[:, :, None]
             ai_arr[vy1:vy2, vx1:vx2] = ai_box * (1.0 - w3) + pre_box * w3
 
-    # Soft-feather ONLY inside container-safe mask so protected pill/grid borders never get blurred over!
-    hard_mask_pil = Image.fromarray(mask_arr, mode="L")
-    soft_pil = hard_mask_pil.filter(ImageFilter.GaussianBlur(radius=1.6))
-    soft_arr = np.minimum(mask_arr, np.maximum(mask_arr, np.asarray(soft_pil)))
-    # Clamp feather strictly to `mask_arr > 0` where container walls exist, allowing 1px soft blend on open canvas
-    alpha_arr = np.where(mask_arr > 0, np.asarray(hard_mask_pil), 0).astype(np.uint8)
+    # Apply strict container-safe mask so protected pill/grid borders never get blurred over!
+    alpha_arr = np.where(mask_arr > 0, mask_arr, 0).astype(np.uint8)
     cleaned_ai = Image.fromarray(np.clip(ai_arr, 0, 255).astype(np.uint8), mode="RGB")
     composited = Image.composite(cleaned_ai, orig, Image.fromarray(alpha_arr, mode="L"))
     return image_to_bytes(composited, fmt="PNG")

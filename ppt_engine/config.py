@@ -10,6 +10,8 @@ from typing import Literal, Optional
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from .security import validate_external_url
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -64,6 +66,9 @@ class EngineSettings(BaseModel):
         default_factory=lambda: os.getenv("ARK_IMAGE_MODEL", "doubao-seedream-5-5-261028").strip()
     )
 
+    allow_cross_provider_ocr: bool = Field(
+        default_factory=lambda: os.getenv("ALLOW_CROSS_PROVIDER_OCR", "").strip().lower() in ("1", "true", "yes")
+    )
     timeout_ms: int = Field(default=300_000)
     data_dir: Path = Field(
         default_factory=lambda: _resolve_data_dir(os.getenv("DATA_DIR"))
@@ -75,7 +80,9 @@ class EngineSettings(BaseModel):
     def _mask_key(key: str) -> str:
         if not key:
             return ""
-        return f"{key[:6]}...{key[-4:]}" if len(key) > 12 else "****"
+        if len(key) <= 16:
+            return "****"
+        return f"{key[:6]}...{key[-4:]}"
 
     def masked_dict(self) -> dict:
         active_key = self.ark_api_key if self.provider == "volcengine" else self.gemini_api_key
@@ -95,6 +102,7 @@ class EngineSettings(BaseModel):
             "ark_text_model": self.ark_text_model,
             "ark_vision_model": self.ark_vision_model,
             "ark_image_model": self.ark_image_model,
+            "allow_cross_provider_ocr": self.allow_cross_provider_ocr,
             "stagger_seconds": self.stagger_seconds,
             "max_concurrency": self.max_concurrency,
             "data_dir": str(self.data_dir),
@@ -105,8 +113,28 @@ def _settings_file(data_dir: Path) -> Path:
     return data_dir / "settings.json"
 
 
+_PERSISTED_FIELDS = (
+    "provider",
+    "gemini_api_key",
+    "gemini_base_url",
+    "text_model",
+    "vision_model",
+    "image_model",
+    "api_version",
+    "ark_api_key",
+    "ark_base_url",
+    "ark_text_model",
+    "ark_vision_model",
+    "ark_image_model",
+    "allow_cross_provider_ocr",
+    "stagger_seconds",
+    "max_concurrency",
+)
+_CLEARABLE_FIELDS = frozenset({"gemini_base_url", "gemini_api_key", "ark_api_key"})
+
+
 def load_settings(data_dir: Optional[Path] = None) -> EngineSettings:
-    """Load settings from env + persisted data/settings.json (env wins only if file empty)."""
+    """Load settings from env + persisted data/settings.json (validated via Pydantic)."""
     settings = EngineSettings()
     if data_dir is not None:
         settings.data_dir = Path(data_dir).resolve()
@@ -115,48 +143,33 @@ def load_settings(data_dir: Optional[Path] = None) -> EngineSettings:
     if sf.exists():
         try:
             saved = json.loads(sf.read_text(encoding="utf-8"))
-            for field in (
-                "provider",
-                "gemini_api_key",
-                "gemini_base_url",
-                "text_model",
-                "vision_model",
-                "image_model",
-                "api_version",
-                "ark_api_key",
-                "ark_base_url",
-                "ark_text_model",
-                "ark_vision_model",
-                "ark_image_model",
-                "stagger_seconds",
-                "max_concurrency",
-            ):
-                if field in saved and saved[field] not in (None, ""):
-                    setattr(settings, field, saved[field])
+            if isinstance(saved, dict):
+                merged = settings.model_dump()
+                for field in _PERSISTED_FIELDS:
+                    if field not in saved:
+                        continue
+                    val = saved[field]
+                    if val is None:
+                        continue
+                    if val == "" and field not in _CLEARABLE_FIELDS:
+                        continue
+                    merged[field] = val
+                settings = EngineSettings.model_validate(merged)
         except Exception:
             pass
     return settings
 
 
 def save_settings(settings: EngineSettings) -> EngineSettings:
-    """Persist runtime settings to data/settings.json."""
+    """Persist runtime settings atomically to data/settings.json with 0o600 permissions."""
+    from .storage import _atomic_write_text
+
+    if settings.gemini_base_url:
+        validate_external_url(settings.gemini_base_url)
+    if settings.ark_base_url:
+        validate_external_url(settings.ark_base_url)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     sf = _settings_file(settings.data_dir)
-    payload = {
-        "provider": settings.provider,
-        "gemini_api_key": settings.gemini_api_key,
-        "gemini_base_url": settings.gemini_base_url,
-        "text_model": settings.text_model,
-        "vision_model": settings.vision_model,
-        "image_model": settings.image_model,
-        "api_version": settings.api_version,
-        "ark_api_key": settings.ark_api_key,
-        "ark_base_url": settings.ark_base_url,
-        "ark_text_model": settings.ark_text_model,
-        "ark_vision_model": settings.ark_vision_model,
-        "ark_image_model": settings.ark_image_model,
-        "stagger_seconds": settings.stagger_seconds,
-        "max_concurrency": settings.max_concurrency,
-    }
-    sf.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = {field: getattr(settings, field) for field in _PERSISTED_FIELDS}
+    _atomic_write_text(sf, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", mode=0o600)
     return settings

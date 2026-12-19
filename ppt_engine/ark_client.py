@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from .config import EngineSettings
 from .gemini_client import GeminiClientError, GeminiService, _detect_mime, _strip_json_fences
+from .security import MAX_REMOTE_IMAGE_BYTES, sanitize_svg, validate_external_url
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -54,8 +55,11 @@ class VolcengineArkService:
 
     def __init__(self, settings: EngineSettings) -> None:
         self.settings = settings
+        # Cross-provider OCR routing is opt-in so volcengine users never silently send slides to Google Gemini.
         self._gemini_ocr_fallback: Optional[GeminiService] = (
-            GeminiService(settings) if settings.gemini_api_key else None
+            GeminiService(settings)
+            if (getattr(settings, "allow_cross_provider_ocr", False) and settings.gemini_api_key)
+            else None
         )
 
     def _headers(self) -> dict[str, str]:
@@ -69,7 +73,11 @@ class VolcengineArkService:
         }
 
     def _base_url(self) -> str:
-        return (self.settings.ark_base_url or "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
+        raw = (self.settings.ark_base_url or "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
+        try:
+            return validate_external_url(raw).rstrip("/")
+        except ValueError as exc:
+            raise GeminiClientError(f"非法的 ARK_BASE_URL: {exc}") from exc
 
     def _post_json(self, path: str, payload: dict[str, Any], *, retries: int = 3) -> dict[str, Any]:
         url = f"{self._base_url()}/{path.lstrip('/')}"
@@ -141,7 +149,11 @@ class VolcengineArkService:
                 "temperature": temperature,
             },
         )
-        return (data["choices"][0]["message"]["content"] or "").strip()
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise GeminiClientError(f"火山方舟响应结构异常: {exc}") from exc
+        return (content or "").strip()
 
     def generate_structured(
         self,
@@ -191,26 +203,50 @@ class VolcengineArkService:
             "messages": messages,
             "temperature": temperature,
             "response_format": {"type": "json_object"},
+            "max_tokens": 8192,
         }
         # Doubao-Seed-2.1 defaults to deep reasoning which can exceed 300s on dense 1920px OCR slides;
         # disable thinking for vision/OCR/fast structured calls unless explicitly requested as "high".
         if "doubao-seed" in target_model and thinking_level != "high":
             payload["thinking"] = {"type": "disabled"}
         data = self._post_json("chat/completions", payload)
-        raw_text = _strip_json_fences(data["choices"][0]["message"]["content"] or "")
+        try:
+            raw_content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise GeminiClientError(f"火山方舟响应结构异常: {exc}") from exc
+        raw_text = _strip_json_fences(raw_content or "")
         if not raw_text:
             raise GeminiClientError(f"火山方舟模型 {target_model} 未返回结构化 JSON 内容。")
         try:
             return schema_cls.model_validate_json(raw_text)
         except Exception:
+            # Truncated / malformed JSON salvage (dense OCR slides can exceed output budget)
+            try:
+                from .reconstruct import _salvage_truncated_json
+                salvaged = _salvage_truncated_json(raw_text)
+                if salvaged is not None:
+                    return schema_cls.model_validate(salvaged)
+            except Exception:
+                pass
             start_obj, start_arr = raw_text.find("{"), raw_text.find("[")
             if start_obj != -1 and (start_arr == -1 or start_obj < start_arr):
-                sliced = raw_text[start_obj : raw_text.rfind("}") + 1]
+                end_obj = raw_text.rfind("}")
+                sliced = raw_text[start_obj : end_obj + 1] if end_obj >= start_obj else ""
             elif start_arr != -1:
-                sliced = raw_text[start_arr : raw_text.rfind("]") + 1]
+                end_arr = raw_text.rfind("]")
+                sliced = raw_text[start_arr : end_arr + 1] if end_arr >= start_arr else ""
             else:
-                sliced = raw_text
-            return schema_cls.model_validate(json.loads(sliced))
+                sliced = ""
+            if not sliced:
+                err = GeminiClientError(f"火山方舟模型 {target_model} 返回了无效 JSON。")
+                err.raw_text = raw_text  # type: ignore[attr-defined]
+                raise err
+            try:
+                return schema_cls.model_validate(json.loads(sliced))
+            except Exception as parse_exc:
+                err = GeminiClientError(f"火山方舟模型 {target_model} 返回的结构化 JSON 校验失败: {parse_exc}")
+                err.raw_text = raw_text  # type: ignore[attr-defined]
+                raise err from parse_exc
 
     def _download_or_decode_image(self, data: dict[str, Any]) -> bytes:
         items = data.get("data") or []
@@ -220,10 +256,35 @@ class VolcengineArkService:
         if first.get("b64_json"):
             return base64.b64decode(first["b64_json"])
         if first.get("url"):
-            with httpx.Client(timeout=120.0) as client:
-                r = client.get(first["url"])
-                r.raise_for_status()
-                return r.content
+            try:
+                safe_url = validate_external_url(str(first["url"]), allow_private=False, allowed_schemes=("https",))
+                with httpx.Client(timeout=120.0, follow_redirects=False) as client:
+                    # Handle up to 3 redirects while validating each target against SSRF rules
+                    cur_url = safe_url
+                    for _ in range(4):
+                        with client.stream("GET", cur_url) as r:
+                            if r.is_redirect and r.headers.get("location"):
+                                from urllib.parse import urljoin
+                                cur_url = validate_external_url(
+                                    urljoin(cur_url, r.headers["location"]),
+                                    allow_private=False,
+                                    allowed_schemes=("https",),
+                                )
+                                continue
+                            r.raise_for_status()
+                            chunks: list[bytes] = []
+                            total = 0
+                            for chunk in r.iter_bytes():
+                                total += len(chunk)
+                                if total > MAX_REMOTE_IMAGE_BYTES:
+                                    raise GeminiClientError("下载远程生成图片超过大小上限。")
+                                chunks.append(chunk)
+                            return b"".join(chunks)
+                    raise GeminiClientError("远程图片重定向次数过多。")
+            except GeminiClientError:
+                raise
+            except Exception as exc:
+                raise GeminiClientError(f"下载火山方舟生成图片失败: {exc}") from exc
         raise GeminiClientError("火山方舟 Seedream 返回格式不含图片数据。")
 
     def generate_image(
@@ -293,7 +354,7 @@ class VolcengineArkService:
             "watermark": False,
         }
         if ref_uris:
-            payload["image"] = ref_uris[0]
+            payload["image"] = ref_uris if len(ref_uris) > 1 else ref_uris[0]
         data = self._post_json("images/generations", payload, retries=2)
         return self._download_or_decode_image(data)
 
@@ -304,15 +365,19 @@ class VolcengineArkService:
         prompt: str,
         *,
         extra_images: Optional[Sequence[tuple[str, bytes]]] = None,
+        model: Optional[str] = None,
         aspect_ratio: str = "16:9",
         image_size: str = "2K",
         thinking_level: str = "medium",
     ) -> bytes:
+        target_model = (
+            model if (model and not model.startswith("gemini-")) else (self.settings.ark_image_model or "doubao-seedream-5-5-261028")
+        )
         imgs = [_to_data_uri(base_image_bytes), _to_data_uri(mask_image_bytes)]
         for _, eb in (extra_images or [])[:2]:
             imgs.append(_to_data_uri(eb))
         payload: dict[str, Any] = {
-            "model": self.settings.ark_image_model or "doubao-seedream-5-5-261028",
+            "model": target_model,
             "prompt": f"图1为原图，图2为黑白硬蒙版（仅修改白色遮罩区域，黑色区域保持100%像素不变）：{prompt}"[:3800],
             "image": imgs,
             "size": _seedream_size(aspect_ratio, image_size),
@@ -322,12 +387,32 @@ class VolcengineArkService:
         data = self._post_json("images/generations", payload, retries=2)
         return self._download_or_decode_image(data)
 
-    def upscale_image(self, image_bytes: bytes, *, target_size: str = "4K") -> bytes:
+    def upscale_image(
+        self,
+        image_bytes: bytes,
+        *,
+        target_size: str = "4K",
+        model: Optional[str] = None,
+    ) -> bytes:
+        # Infer aspect ratio from source image instead of distorting to hardcoded 16:9
+        inferred_ratio = "16:9"
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as im:
+                w, h = im.size
+            if w > 0 and h > 0:
+                r = w / h
+                candidates = {"16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "9:16": 9 / 16, "3:4": 3 / 4, "21:9": 21 / 9}
+                inferred_ratio = min(candidates, key=lambda k: abs(candidates[k] - r))
+        except Exception:
+            pass
+        target_model = (
+            model if (model and not model.startswith("gemini-")) else (self.settings.ark_image_model or "doubao-seedream-5-5-261028")
+        )
         payload = {
-            "model": self.settings.ark_image_model or "doubao-seedream-5-5-261028",
+            "model": target_model,
             "prompt": "保持原图所有构图、文字与细节100%不变，无损超分放大至4K超高清锐利画质。",
             "image": _to_data_uri(image_bytes),
-            "size": _seedream_size("16:9", target_size),
+            "size": _seedream_size(inferred_ratio, target_size),
             "response_format": "b64_json",
             "watermark": False,
         }
@@ -344,29 +429,36 @@ class VolcengineArkService:
         thinking_level: str = "medium",
         model: Optional[str] = None,
     ) -> tuple[Optional[str], Optional[bytes]]:
-        """Use DeepSeek-V4.1-Flash to synthesize clean semantic 1920x1080 SVG + Seedream/preview PNG."""
+        """Synthesize clean semantic SVG matching deck aspect ratio + PNG preview."""
+        w_str, h_str = _seedream_size(aspect_ratio, "1K").split("x")
+        vw, vh = int(w_str), int(h_str)
         svg_prompt = (
-            "你是一位资深 SVG 信息图设计师。请根据下方幻灯片要求，直接输出一个干净、结构化的 1920x1080 SVG 代码"
-            "（只输出 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\">...</svg>，不要任何 Markdown 围栏或解释）。\n"
+            f"你是一位资深 SVG 信息图设计师。请根据下方幻灯片要求，直接输出一个干净、结构化的 {vw}x{vh} SVG 代码"
+            f'（只输出 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vw} {vh}">...</svg>，不要任何 Markdown 围栏或解释）。\n'
             "要求：\n"
-            "1. 全画布底色用 <rect x=\"0\" y=\"0\" width=\"1920\" height=\"1080\" fill=\"...\"/>；\n"
+            f'1. 全画布底色用 <rect x="0" y="0" width="{vw}" height="{vh}" fill="..."/>；\n'
             "2. 所有卡片、表格单元格、徽章使用 <rect rx=\"...\"/> 和 <line/> 规整排布，严禁文字与边框重叠；\n"
             "3. 多行文字使用 <text><tspan x=\"...\" dy=\"...\">...</tspan></text>；居中胶囊徽章使用 text-anchor=\"middle\"；\n"
             "4. 保持充足留白与企业级对齐精度。\n\n"
             f"幻灯片内容与排版要求：\n{prompt}"
         )
-        raw_svg = self.generate_text(svg_prompt, labeled_images=labeled_images, temperature=0.25)
+        raw_svg = self.generate_text(svg_prompt, labeled_images=labeled_images, model=model, temperature=0.25)
         m = re.search(r"<svg[\s\S]*?</svg>", raw_svg, re.IGNORECASE)
-        svg_text = m.group(0) if m else None
+        svg_text: Optional[str] = None
+        if m:
+            try:
+                svg_text = sanitize_svg(m.group(0))
+            except ValueError as exc:
+                logger.warning("Rejected unsafe SVG output: %s", exc)
+                svg_text = None
         preview_png: Optional[bytes] = None
         if svg_text:
             try:
                 import pymupdf as fitz
 
-                doc = fitz.open(stream=svg_text.encode("utf-8"), filetype="svg")
-                pix = doc[0].get_pixmap(dpi=150)
-                preview_png = pix.tobytes("png")
-                doc.close()
+                with fitz.open(stream=svg_text.encode("utf-8"), filetype="svg") as doc:
+                    pix = doc[0].get_pixmap(dpi=150)
+                    preview_png = pix.tobytes("png")
             except Exception as exc:
                 logger.warning("SVG raster preview failed: %s", exc)
         return svg_text, preview_png

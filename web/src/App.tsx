@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   FolderKanban,
   KeyRound,
@@ -15,24 +15,53 @@ import type { MetaPayload, Project } from "./types";
 
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaPayload | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [view, setView] = useState<"create" | "workspace">("create");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const notify = (msg: string, isError = false) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ msg, isError });
-    window.setTimeout(() => setToast(null), 4200);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4200);
   };
 
   useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const loadInitial = () => {
+    setInitError(null);
     Promise.all([api.getMeta(), api.listProjects()])
       .then(([m, list]) => {
         setMeta(m);
         setProjects(list);
+        const params = new URLSearchParams(window.location.search);
+        const reviewId = params.get("review");
+        if (reviewId && list.some((p) => p.id === reviewId)) {
+          setActiveProjectId(reviewId);
+          setView("workspace");
+        }
       })
-      .catch((err) => notify(err.message || "初始化加载失败", true));
+      .catch((err) => {
+        const msg = err.message || "初始化加载失败";
+        setInitError(msg);
+        notify(msg, true);
+      });
+  };
+
+  useEffect(() => {
+    loadInitial();
   }, []);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
@@ -44,7 +73,15 @@ export const App: React.FC = () => {
   };
 
   const handleProjectUpdated = (proj: Project) => {
-    setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)));
+    setProjects((prev) =>
+      prev.some((p) => p.id === proj.id) ? prev.map((p) => (p.id === proj.id ? proj : p)) : prev
+    );
+  };
+
+  const handleProjectImported = (proj: Project) => {
+    setProjects((prev) => [proj, ...prev.filter((p) => p.id !== proj.id)]);
+    setActiveProjectId(proj.id);
+    setView("workspace");
   };
 
   const handleDeleteProject = async (e: React.MouseEvent, id: string) => {
@@ -64,11 +101,29 @@ export const App: React.FC = () => {
 
   if (!meta) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6F8FC] text-sm font-bold text-slate-500">
-        正在连接 Gemini PPT Studio 本地引擎…
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#F6F8FC] p-6 text-center text-sm font-bold text-slate-500">
+        {initError ? (
+          <>
+            <div className="text-red-600">连接本地引擎失败：{initError}</div>
+            <button
+              type="button"
+              onClick={loadInitial}
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+            >
+              重新连接
+            </button>
+          </>
+        ) : (
+          <span>正在连接 Gemini PPT Studio 本地引擎…</span>
+        )}
       </div>
     );
   }
+
+  const isVolcengine = meta.settings.provider === "volcengine";
+  const activeImageModel = isVolcengine ? meta.settings.ark_image_model : meta.settings.image_model;
+  const activeTextModel = isVolcengine ? meta.settings.ark_text_model : meta.settings.text_model;
+  const activeKeyName = isVolcengine ? "ARK_API_KEY" : "GEMINI_API_KEY";
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F6F8FC] text-slate-900">
@@ -88,7 +143,7 @@ export const App: React.FC = () => {
                 Gemini PPT Studio
               </div>
               <div className="text-[10px] font-medium text-slate-400">
-                {meta.settings.image_model} · {meta.settings.text_model}
+                {activeImageModel} · {activeTextModel}
               </div>
             </div>
           </button>
@@ -102,7 +157,7 @@ export const App: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              请先配置 GEMINI_API_KEY
+              请先配置 {activeKeyName}
             </button>
           )}
 
@@ -188,6 +243,7 @@ export const App: React.FC = () => {
               project={activeProject}
               meta={meta}
               onProjectUpdated={handleProjectUpdated}
+              onProjectImported={handleProjectImported}
               onNotify={notify}
             />
           ) : (
@@ -219,7 +275,11 @@ export const App: React.FC = () => {
         onClose={() => setSettingsOpen(false)}
         onSaved={(settings) => {
           setMeta((prev) => (prev ? { ...prev, settings } : prev));
-          notify("Gemini 模型与 API 配置已保存");
+          notify(
+            settings.provider === "volcengine"
+              ? "火山引擎方舟模型与 API 配置已保存"
+              : "Gemini 模型与 API 配置已保存"
+          );
         }}
       />
     </div>

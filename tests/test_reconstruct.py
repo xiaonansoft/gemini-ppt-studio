@@ -260,7 +260,7 @@ def test_reconstruct_slide_from_image_pipeline():
     assert gem.calls == ["structured:ReconstructPageSchema"]
     assert spec["blocks"]
     assert bg_bytes[:2] == b"\xff\xd8"  # JPEG background layer
-    assert "reconstruct_bg" in saved
+    assert "reconstruct_bg_jpeg" in saved
     for b in spec["blocks"]:
         if b["role"] == "table":
             assert b["table"]["rows"]

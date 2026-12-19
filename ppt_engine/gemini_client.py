@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Optional, Sequence, Type, TypeVar
 
@@ -13,6 +14,7 @@ from google import genai
 from pydantic import BaseModel
 
 from .config import EngineSettings
+from .security import sanitize_svg, validate_external_url
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -75,7 +77,11 @@ def _extract_svg_and_png_from_interaction(interaction: Any) -> tuple[Optional[st
                 mime = str(getattr(item, "mime_type", "") or "").lower()
                 raw = base64.b64decode(item.data) if isinstance(item.data, str) else bytes(item.data)
                 if "svg" in mime:
-                    svg_text = raw.decode("utf-8", errors="replace")
+                    raw_svg = raw.decode("utf-8", errors="replace")
+                    try:
+                        svg_text = sanitize_svg(raw_svg)
+                    except ValueError:
+                        svg_text = None
                 else:
                     png_bytes = raw
     if png_bytes is None:
@@ -83,7 +89,11 @@ def _extract_svg_and_png_from_interaction(interaction: Any) -> tuple[Optional[st
         if out_img and getattr(out_img, "data", None):
             raw = base64.b64decode(out_img.data) if isinstance(out_img.data, str) else bytes(out_img.data)
             if "svg" in str(getattr(out_img, "mime_type", "") or "").lower():
-                svg_text = raw.decode("utf-8", errors="replace")
+                raw_svg = raw.decode("utf-8", errors="replace")
+                try:
+                    svg_text = sanitize_svg(raw_svg)
+                except ValueError:
+                    svg_text = None
             else:
                 png_bytes = raw
     return svg_text, png_bytes
@@ -95,27 +105,32 @@ class GeminiService:
     def __init__(self, settings: EngineSettings) -> None:
         self.settings = settings
         self._client: Optional[genai.Client] = None
+        self._client_lock = threading.Lock()
 
     def _get_client(self) -> genai.Client:
-        if self._client is not None:
-            return self._client
-        if not self.settings.gemini_api_key:
-            raise GeminiClientError(
-                "未配置 GEMINI_API_KEY。请在右上角「模型设置」中填写，或设置环境变量 GEMINI_API_KEY。"
+        with self._client_lock:
+            if self._client is not None:
+                return self._client
+            if not self.settings.gemini_api_key:
+                raise GeminiClientError(
+                    "未配置 GEMINI_API_KEY。请在右上角「模型设置」中填写，或设置环境变量 GEMINI_API_KEY。"
+                )
+            http_opts: dict[str, Any] = {
+                "api_version": self.settings.api_version or "v1beta",
+                "timeout": self.settings.timeout_ms,
+            }
+            if self.settings.gemini_base_url:
+                try:
+                    http_opts["base_url"] = validate_external_url(self.settings.gemini_base_url)
+                except ValueError as exc:
+                    raise GeminiClientError(f"非法的 GEMINI_BASE_URL: {exc}") from exc
+            self._client = genai.Client(
+                api_key=self.settings.gemini_api_key,
+                http_options=http_opts,
             )
-        http_opts: dict[str, Any] = {
-            "api_version": self.settings.api_version or "v1beta",
-            "timeout": self.settings.timeout_ms,
-        }
-        if self.settings.gemini_base_url:
-            http_opts["base_url"] = self.settings.gemini_base_url
-        self._client = genai.Client(
-            api_key=self.settings.gemini_api_key,
-            http_options=http_opts,
-        )
-        return self._client
+            return self._client
 
-    def _call_with_retry(self, fn, *, retries: int = 3, base_delay: float = 1.5) -> Any:
+    def _call_with_retry(self, fn, *, retries: int = 3, base_delay: float = 1.5, model_name: str = "") -> Any:
         last_err: Optional[Exception] = None
         for attempt in range(1, retries + 1):
             try:
@@ -123,27 +138,35 @@ class GeminiService:
             except Exception as exc:
                 last_err = exc
                 msg = str(exc).lower()
-                non_retryable = any(
-                    code in msg
-                    for code in (
-                        "400",
-                        "401",
-                        "402",
-                        "403",
+                status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+                try:
+                    status_int = int(status_code) if status_code is not None else None
+                except (TypeError, ValueError):
+                    status_int = None
+                is_4xx_non_retry = status_int in (400, 401, 402, 403) or bool(
+                    re.search(r"(?:http[/\s]+|status[:\s=]+|code[:\s=]+|\berror[:\s]+)(?:400|401|402|403)\b", msg)
+                )
+                non_retryable = is_4xx_non_retry or any(
+                    marker in msg
+                    for marker in (
                         "invalid_argument",
                         "permission_denied",
-                        "api key",
+                        "api key not valid",
+                        "invalid api key",
                         "limit: 0",
                         "prepayment credits are depleted",
                     )
                 )
                 if non_retryable or attempt >= retries:
                     if "limit: 0" in msg:
+                        label = model_name or self.settings.text_model
                         raise GeminiClientError(
-                            f"当前 Gemini API Key 处于 Free Tier，模型 {msg} 限额为 0。"
+                            f"当前 Gemini API Key 处于 Free Tier，模型 {label} 限额为 0。"
                             "请在 Google AI Studio (https://aistudio.google.com/api-keys) 为该项目开启结算（Paid Tier）后再试。"
                         ) from exc
-                    if "402" in msg or "prepayment credits are depleted" in msg:
+                    if status_int == 402 or "prepayment credits are depleted" in msg or bool(
+                        re.search(r"(?:http[/\s]+|status[:\s=]+|code[:\s=]+)402\b", msg)
+                    ):
                         raise GeminiClientError(
                             "当前 Gemini API Key 的预付/试用额度已耗尽（HTTP 402），请在 Google AI Studio 激活结算或充值后再试。"
                         ) from exc
@@ -199,7 +222,7 @@ class GeminiService:
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
 
-        interaction = self._call_with_retry(lambda: client.interactions.create(**kwargs))
+        interaction = self._call_with_retry(lambda: client.interactions.create(**kwargs), model_name=target_model)
         return (getattr(interaction, "output_text", None) or "").strip()
 
     def generate_structured(
@@ -238,23 +261,34 @@ class GeminiService:
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
 
-        interaction = self._call_with_retry(lambda: client.interactions.create(**kwargs))
+        interaction = self._call_with_retry(lambda: client.interactions.create(**kwargs), model_name=target_model)
         raw_text = _strip_json_fences(getattr(interaction, "output_text", None) or "")
         if not raw_text:
             raise GeminiClientError(f"模型 {target_model} 未返回结构化 JSON 内容。")
         try:
             return schema_cls.model_validate_json(raw_text)
-        except Exception:
+        except Exception as first_exc:
             # Fallback: slice outermost JSON object/array if model added wrapper prose
             start_obj, start_arr = raw_text.find("{"), raw_text.find("[")
             if start_obj != -1 and (start_arr == -1 or start_obj < start_arr):
-                sliced = raw_text[start_obj : raw_text.rfind("}") + 1]
+                end_obj = raw_text.rfind("}")
+                sliced = raw_text[start_obj : end_obj + 1] if end_obj >= start_obj else ""
             elif start_arr != -1:
-                sliced = raw_text[start_arr : raw_text.rfind("]") + 1]
+                end_arr = raw_text.rfind("]")
+                sliced = raw_text[start_arr : end_arr + 1] if end_arr >= start_arr else ""
             else:
-                sliced = raw_text
-            parsed = json.loads(sliced)
-            return schema_cls.model_validate(parsed)
+                sliced = ""
+            if not sliced:
+                err = GeminiClientError(f"模型 {target_model} 返回了无效 JSON: {first_exc}")
+                err.raw_text = raw_text  # type: ignore[attr-defined]
+                raise err from first_exc
+            try:
+                parsed = json.loads(sliced)
+                return schema_cls.model_validate(parsed)
+            except Exception as parse_exc:
+                err = GeminiClientError(f"模型 {target_model} 返回的结构化 JSON 校验失败: {parse_exc}")
+                err.raw_text = raw_text  # type: ignore[attr-defined]
+                raise err from parse_exc
 
     def generate_image(
         self,

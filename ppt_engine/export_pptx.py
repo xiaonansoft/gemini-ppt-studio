@@ -290,8 +290,8 @@ def _merge_same_line_fragments(nodes: list[_LineNode]) -> list[_LineNode]:
             and cur.box[3] > prev.box[3] + 10
             and fs_ratio <= 1.35
         ):
-            prev_runs = list(prev.runs) if prev.runs else [TextRun(text=prev.text, color=prev.color_hex)]
-            cur_runs = list(cur.runs) if cur.runs else [TextRun(text=cur.text, color=cur.color_hex)]
+            prev_runs = list(prev.runs) if prev.runs else [TextRun(text=prev.text, color=prev.color_hex.lstrip("#"))]
+            cur_runs = list(cur.runs) if cur.runs else [TextRun(text=cur.text, color=cur.color_hex.lstrip("#"))]
             sep = " " if (x_gap > 6 and prev.text[-1].isascii() and cur.text[0].isascii()) else ""
             if sep:
                 cur_runs[0] = TextRun(text=sep + cur_runs[0].text, color=cur_runs[0].color)
@@ -457,9 +457,10 @@ def _add_editable_text_layer(
     slide_w_in: float,
     slide_h_in: float,
     language: str = "zh",
+    font_face: Optional[str] = None,
 ) -> int:
     """Add crisp native editable python-pptx textboxes onto a slide."""
-    font_face = "Arial" if language == "en" else "微软雅黑"
+    font_face = font_face or ("Arial" if language == "en" else "微软雅黑")
     slide_h_pt = slide_h_in * 72.0
 
     nodes: list[_LineNode] = []
@@ -656,28 +657,54 @@ def _inject_cover_thumbnail(pptx_path: Path, cover_image_bytes: bytes) -> None:
         thumb_canvas.paste(im.resize((nw, nh), Image.Resampling.LANCZOS), ((960 - nw) // 2, (540 - nh) // 2))
         thumb_bytes = image_to_bytes(thumb_canvas, fmt="JPEG", quality=90)
 
-        tmp_path = pptx_path.with_suffix(".pptx.tmp")
-        with zipfile.ZipFile(pptx_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
-            for item in zin.infolist():
-                data = zin.read(item.filename)
-                if item.filename == "_rels/.rels":
-                    xml = data.decode("utf-8")
-                    xml = re.sub(rf'<Relationship\b(?=[^>]*\bType=["\']{re.escape(THUMB_REL_TYPE)}["\'])[^>]*/>\s*', "", xml)
-                    xml = xml.replace(
-                        "</Relationships>",
-                        f'<Relationship Id="rIdThumbnail" Type="{THUMB_REL_TYPE}" Target="docProps/thumbnail.jpeg"/></Relationships>',
-                    )
-                    data = xml.encode("utf-8")
-                elif item.filename == "[Content_Types].xml":
-                    xml = data.decode("utf-8")
-                    if not re.search(r'Extension=["\']jpeg["\']', xml, re.I):
-                        xml = xml.replace("</Types>", '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>')
-                    data = xml.encode("utf-8")
-                elif item.filename == "docProps/thumbnail.jpeg":
-                    continue
-                zout.writestr(item, data)
-            zout.writestr("docProps/thumbnail.jpeg", thumb_bytes)
-        tmp_path.replace(pptx_path)
+        import os
+        import tempfile
+        from lxml import etree as _let
+
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{pptx_path.name}.", suffix=".tmp", dir=str(pptx_path.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with zipfile.ZipFile(pptx_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "_rels/.rels":
+                        rels_root = _let.fromstring(data)
+                        used_ids = set()
+                        for rel in list(rels_root):
+                            if rel.attrib.get("Type") == THUMB_REL_TYPE:
+                                rels_root.remove(rel)
+                            else:
+                                used_ids.add(rel.attrib.get("Id", ""))
+                        rid = "rIdThumbnail"
+                        suffix = 1
+                        while rid in used_ids:
+                            rid = f"rIdThumbnail{suffix}"
+                            suffix += 1
+                        ns = rels_root.nsmap.get(None)
+                        tag = f"{{{ns}}}Relationship" if ns else "Relationship"
+                        new_rel = _let.Element(tag, Id=rid, Type=THUMB_REL_TYPE, Target="docProps/thumbnail.jpeg")
+                        rels_root.append(new_rel)
+                        data = _let.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                    elif item.filename == "[Content_Types].xml":
+                        ct_root = _let.fromstring(data)
+                        has_jpeg = any(
+                            el.attrib.get("Extension", "").lower() == "jpeg"
+                            for el in ct_root
+                            if el.tag.endswith("Default")
+                        )
+                        if not has_jpeg:
+                            ns = ct_root.nsmap.get(None)
+                            tag = f"{{{ns}}}Default" if ns else "Default"
+                            ct_root.append(_let.Element(tag, Extension="jpeg", ContentType="image/jpeg"))
+                            data = _let.tostring(ct_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                    elif item.filename == "docProps/thumbnail.jpeg":
+                        continue
+                    zout.writestr(item, data)
+                zout.writestr("docProps/thumbnail.jpeg", thumb_bytes)
+            os.replace(tmp_path, pptx_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
     except Exception as exc:
         logger.warning("Could not inject PPTX cover thumbnail: %s", exc)
 
@@ -685,6 +712,56 @@ def _inject_cover_thumbnail(pptx_path: Path, cover_image_bytes: bytes) -> None:
 # ---------------------------------------------------------------------------
 # Public Export APIs
 # ---------------------------------------------------------------------------
+
+
+def inject_brand_logo_to_pptx(
+    pptx_path: Path,
+    logo_path: Path,
+    *,
+    position: str = "top-right",
+    max_width_in: float = 1.35,
+    max_height_in: float = 0.45,
+    margin_in: float = 0.25,
+) -> Path:
+    """Stamp a corporate Brand Kit logo cleanly onto every slide of a generated .pptx."""
+    if not logo_path.exists() or position == "none":
+        return pptx_path
+    try:
+        logo_bytes = logo_path.read_bytes()
+        with Image.open(io.BytesIO(logo_bytes)) as im:
+            iw, ih = max(1, im.width), max(1, im.height)
+        ratio = iw / float(ih)
+        w_in = max_width_in
+        h_in = w_in / ratio
+        if h_in > max_height_in:
+            h_in = max_height_in
+            w_in = h_in * ratio
+
+        prs = Presentation(str(pptx_path))
+        slide_w = prs.slide_width / 914400.0
+        slide_h = prs.slide_height / 914400.0
+
+        if position == "top-left":
+            left, top = margin_in, margin_in
+        elif position == "bottom-left":
+            left, top = margin_in, max(margin_in, slide_h - h_in - margin_in)
+        elif position == "bottom-right":
+            left, top = max(margin_in, slide_w - w_in - margin_in), max(margin_in, slide_h - h_in - margin_in)
+        else:  # top-right
+            left, top = max(margin_in, slide_w - w_in - margin_in), margin_in
+
+        for slide in prs.slides:
+            slide.shapes.add_picture(
+                io.BytesIO(logo_bytes),
+                Inches(left),
+                Inches(top),
+                width=Inches(w_in),
+                height=Inches(h_in),
+            )
+        prs.save(str(pptx_path))
+    except Exception as exc:
+        logger.warning("Brand Kit logo injection skipped: %s", exc)
+    return pptx_path
 
 
 def export_editable_pptx(
@@ -695,6 +772,7 @@ def export_editable_pptx(
     title: str = "Gemini PPT Studio",
     gemini: Optional[GeminiService] = None,
     use_ai_inpaint: bool = True,
+    font_face: Optional[str] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Path:
     """
@@ -716,17 +794,21 @@ def export_editable_pptx(
     total = len(slides_payload)
     cover_bytes: Optional[bytes] = None
 
-    font_face = "Arial" if options.language == "en" else "微软雅黑"
+    font_face = font_face or ("Arial" if options.language == "en" else "微软雅黑")
 
     for idx, entry in enumerate(slides_payload):
         orig_bytes: Optional[bytes] = entry.get("image_bytes")
+        has_hybrid = bool(entry.get("hybrid_spec"))
+        has_svg = bool(entry.get("svg_text"))
+        if not has_hybrid and not has_svg and not orig_bytes:
+            continue
         if cover_bytes is None and orig_bytes:
             cover_bytes = orig_bytes
 
         slide = prs.slides.add_slide(blank_layout)
 
         # Route 1: 100% Native Hybrid Slide (Native PowerPoint `<a:tbl>` Table + Native Cards + RGBA Cutout Layer)
-        if entry.get("hybrid_spec"):
+        if has_hybrid:
             add_hybrid_slide_to_pptx(
                 slide,
                 entry["hybrid_spec"],
@@ -740,7 +822,7 @@ def export_editable_pptx(
             continue
 
         # Route 2: 100% Native Vector Shape Slide compiled directly from Nano Banana 3 `svg_layering`
-        if entry.get("svg_text"):
+        if has_svg:
             add_svg_as_native_pptx_shapes(
                 slide,
                 entry["svg_text"],
@@ -753,14 +835,13 @@ def export_editable_pptx(
             continue
 
         # Route 3: Full-Canvas Raster Poster Slide (OCR + Container-Safe Anti-Hallucination Erasure + TextBoxes)
-        if not orig_bytes:
-            continue
+        assert orig_bytes is not None
         ocr_items: list[OCRTextItem] = list(entry.get("ocr_items") or [])
         if not ocr_items and gemini is not None:
             if progress_cb:
                 progress_cb(idx, total, f"第 {idx + 1}/{total} 页：Gemini 多模态 OCR 识字与排版解析中…")
             ocr_items = extract_slide_ocr(gemini, orig_bytes, aspect_ratio=options.aspect_ratio)
-        elif ocr_items:
+        elif ocr_items and not entry.get("ocr_refined"):
             ocr_items = refine_ocr_items_from_pixels(orig_bytes, ocr_items, slide_w_in=w_in, slide_h_in=h_in)
 
         erased_bytes: Optional[bytes] = entry.get("erased_image_bytes")
@@ -777,7 +858,7 @@ def export_editable_pptx(
             )
 
         slide.shapes.add_picture(io.BytesIO(erased_bytes), Inches(0), Inches(0), width=Inches(w_in), height=Inches(h_in))
-        _add_editable_text_layer(slide, ocr_items, w_in, h_in, language=options.language)
+        _add_editable_text_layer(slide, ocr_items, w_in, h_in, language=options.language, font_face=font_face)
         if progress_cb:
             progress_cb(idx + 1, total, f"第 {idx + 1}/{total} 页：已写入无痕擦字底图与原生可编辑文本框")
 

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { KeyRound, Save, Server, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import type { MaskedSettings, MetaPayload } from "../types";
@@ -31,11 +31,33 @@ export const SettingsModal: React.FC<Props> = ({ open, meta, onClose, onSaved })
   const [arkImageModel, setArkImageModel] = useState(
     meta.settings.ark_image_model || "doubao-seedream-5-5-261028"
   );
+  const [allowCrossProviderOcr, setAllowCrossProviderOcr] = useState(
+    Boolean(meta.settings.allow_cross_provider_ocr)
+  );
 
   const [stagger, setStagger] = useState(meta.settings.stagger_seconds);
   const [concurrency, setConcurrency] = useState(meta.settings.max_concurrency);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setProvider(meta.settings.provider || "gemini");
+    setApiKey("");
+    setArkApiKey("");
+    setBaseUrl(meta.settings.gemini_base_url || "");
+    setTextModel(meta.settings.text_model);
+    setVisionModel(meta.settings.vision_model);
+    setImageModel(meta.settings.image_model);
+    setArkBaseUrl(meta.settings.ark_base_url || "https://ark.cn-beijing.volces.com/api/v3");
+    setArkTextModel(meta.settings.ark_text_model || "deepseek-v4-1-flash-261017");
+    setArkVisionModel(meta.settings.ark_vision_model || "doubao-seed-2-1-pro-260915");
+    setArkImageModel(meta.settings.ark_image_model || "doubao-seedream-5-5-261028");
+    setAllowCrossProviderOcr(Boolean(meta.settings.allow_cross_provider_ocr));
+    setStagger(meta.settings.stagger_seconds);
+    setConcurrency(meta.settings.max_concurrency);
+    setErr("");
+  }, [open, meta.settings]);
 
   if (!open) return null;
 
@@ -62,6 +84,7 @@ export const SettingsModal: React.FC<Props> = ({ open, meta, onClose, onSaved })
         ark_text_model: arkTextModel,
         ark_vision_model: arkVisionModel,
         ark_image_model: arkImageModel,
+        allow_cross_provider_ocr: allowCrossProviderOcr,
         stagger_seconds: stagger,
         max_concurrency: concurrency,
       });
@@ -221,6 +244,15 @@ export const SettingsModal: React.FC<Props> = ({ open, meta, onClose, onSaved })
                   </select>
                 </div>
               </div>
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={allowCrossProviderOcr}
+                  onChange={(e) => setAllowCrossProviderOcr(e.target.checked)}
+                  className="accent-indigo-600"
+                />
+                <span>允许在火山方舟 OCR 失败时回退到 Gemini（默认关闭，避免数据跨厂商外发）</span>
+              </label>
             </>
           ) : (
             <>

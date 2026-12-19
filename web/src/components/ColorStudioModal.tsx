@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Palette, Upload, X } from "lucide-react";
 import { api } from "../api";
 import type { ColorPalette, CuratedPalette } from "../types";
@@ -32,7 +32,16 @@ export const ColorStudioModal: React.FC<Props> = ({
   const [smart, setSmart] = useState(initSmart);
   const [pal, setPal] = useState<ColorPalette>(initPal);
   const [extracting, setExtracting] = useState(false);
+  const [extractErr, setExtractErr] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSmart(initSmart);
+      setPal(initPal);
+      setExtractErr("");
+    }
+  }, [open, initSmart, initPal]);
 
   if (!open) return null;
 
@@ -46,10 +55,13 @@ export const ColorStudioModal: React.FC<Props> = ({
     e.target.value = "";
     if (!f) return;
     setExtracting(true);
+    setExtractErr("");
     try {
       const res = await api.extractPalette(f);
       setPal(res.palette);
       setSmart(false);
+    } catch (err: any) {
+      setExtractErr(err.message || "参考图取色失败，请确认上传的是 PNG/JPG/WEBP 图片");
     } finally {
       setExtracting(false);
     }
@@ -120,7 +132,7 @@ export const ColorStudioModal: React.FC<Props> = ({
           <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
             <span className="text-sm font-bold text-slate-800">三色视觉基因（反彩虹卡强约束）</span>
             <div className="flex items-center gap-2">
-              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleExtract} />
+              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={handleExtract} />
               <button
                 type="button"
                 disabled={extracting}
@@ -137,6 +149,11 @@ export const ColorStudioModal: React.FC<Props> = ({
           </div>
 
           <div className="space-y-4 p-6">
+            {extractErr && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700">
+                {extractErr}
+              </div>
+            )}
             {smart ? (
               <div className="rounded-xl border border-dashed border-indigo-200 bg-indigo-50/40 p-4 text-center text-xs font-medium text-indigo-700">
                 ✨ AI 智能调配已开启：Gemini 将围绕演示主题自动锁定统一主色、画布背景与强调色。

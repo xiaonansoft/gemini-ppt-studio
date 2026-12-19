@@ -42,7 +42,10 @@ def show_or_set_config(
     """查看或更新本地 Gemini / 火山方舟 API 与模型配置。"""
     settings = load_settings()
     changed = False
-    if provider in ("gemini", "volcengine"):
+    if provider is not None:
+        if provider not in ("gemini", "volcengine"):
+            console.print(f"[red]不支持的 provider: {provider}（可选: gemini | volcengine）[/red]")
+            raise typer.Exit(code=2)
         settings.provider = provider  # type: ignore[assignment]
         changed = True
     if api_key is not None:
@@ -120,10 +123,20 @@ def cmd_split(
     opts = DeckOptions(preset_style=style)
     raw = input_file.read_bytes()
     is_docx = input_file.suffix.lower() == ".docx"
+    text_payload: Optional[str] = None
+    if not is_docx:
+        try:
+            text_payload = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                text_payload = raw.decode("gb18030")
+            except UnicodeDecodeError as exc:
+                console.print(f"[red]无法解码文本文件编码（请转为 UTF-8）: {exc}[/red]")
+                raise typer.Exit(code=2) from exc
     with console.status("[cyan]Gemini 正在无损拆分文稿并规划每页分层策略…[/cyan]"):
         proj = engine.create_from_text_or_word(
             docx_bytes=raw if is_docx else None,
-            text=None if is_docx else raw.decode("utf-8"),
+            text=text_payload,
             project_name=input_file.stem,
             options=opts,
         )
@@ -236,9 +249,17 @@ def cmd_pipeline(
     """端到端一键流水线：大纲构思 -> (可选风格克隆) -> 批量生图 -> 导出可编辑 PPTX。"""
     engine = _build_engine(api_key)
     opts = DeckOptions(preset_style=style)
-    if main_color and bg_color and accent_color:
+    color_flags = (main_color, bg_color, accent_color)
+    if any(color_flags):
+        if not all(color_flags):
+            console.print("[red]请同时指定 --main-color、--bg-color 和 --accent-color。[/red]")
+            raise typer.Exit(code=2)
         opts.use_smart_color = False
-        opts.color_palette = ColorPalette(main=main_color, secondary=bg_color, accent=accent_color)
+        opts.color_palette = ColorPalette(main=main_color, secondary=bg_color, accent=accent_color)  # type: ignore[arg-type]
+
+    if reference is not None and not reference.exists():
+        console.print(f"[red]参考文件不存在: {reference}[/red]")
+        raise typer.Exit(code=2)
 
     console.print(f"[bold cyan]1/3 构思 {pages} 页大纲与排版建议…[/bold cyan]")
     proj = engine.create_from_outline(theme, page_count=pages, requirements=requirements, options=opts)
@@ -246,7 +267,7 @@ def cmd_pipeline(
         proj = engine.apply_recommended_layer_modes(proj.id)
     console.print(f"    项目 ID: [cyan]{proj.id}[/cyan] ({proj.name})")
 
-    if reference and reference.exists():
+    if reference:
         console.print(f"[bold cyan]    解析参考风格: {reference.name}…[/bold cyan]")
         engine.analyze_style_reference(proj.id, file_bytes=reference.read_bytes(), filename=reference.name)
 

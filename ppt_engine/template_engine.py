@@ -1,0 +1,1170 @@
+"""Deterministic Hybrid Template Engine (v1 MVP).
+
+Turns structured `TemplateSlideSpec` JSON into:
+  1. 100% native, editable PowerPoint slides via `python-pptx` (zero text-erasure residue,
+     sub-second export, crisp vector cards/tables/nodes/textboxes).
+  2. Live preview specs consumed directly by the React `TemplateSlideRenderer` component
+     so users can edit titles, KPIs, bullets, and tables in-browser at 0 Token cost.
+
+Supports 8 core business layouts across light & dark themes and 16:9 / 4:3 canvases:
+  - cover_hero
+  - toc_grid
+  - section_divider
+  - kpi_cards_3
+  - comparison_table
+  - process_timeline
+  - split_media_text
+  - closing_cta
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+from pathlib import Path
+from typing import Any, Literal, Optional, Sequence
+
+from PIL import Image
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.util import Inches, Pt
+from pydantic import BaseModel, Field
+
+from .export_pptx import slide_dimensions_inches
+from .notes_exporter import inject_speaker_notes_to_pptx
+from .schemas import ColorPalette, DeckOptions, SlideCard
+
+logger = logging.getLogger(__name__)
+
+LayoutId = Literal[
+    "cover_hero",
+    "toc_grid",
+    "section_divider",
+    "kpi_cards_3",
+    "comparison_table",
+    "process_timeline",
+    "split_media_text",
+    "closing_cta",
+]
+
+MIN_BODY_PT = 11.0
+MIN_TITLE_PT = 18.0
+MIN_COVER_TITLE_PT = 26.0
+
+LAYOUT_CATALOG: list[dict[str, str]] = [
+    {"id": "cover_hero", "name": "封面页", "desc": "大气主标题 + 副标题 + 可选无字氛围底图"},
+    {"id": "toc_grid", "name": "目录页", "desc": "双栏编号卡片（适合 4~6 个章节）"},
+    {"id": "section_divider", "name": "章节过渡页", "desc": "醒目章节编号 + 章节标题 + 导语"},
+    {"id": "kpi_cards_3", "name": "KPI 指标卡", "desc": "2~4 张核心数据卡片（大数字 + 标签 + 说明）"},
+    {"id": "comparison_table", "name": "原生对比表", "desc": "真·原生 PPT 表格 + 底部结论条"},
+    {"id": "process_timeline", "name": "流程时间轴", "desc": "3~5 步横向节点连线 + 要点说明"},
+    {"id": "split_media_text", "name": "图文分栏页", "desc": "左图右文/左文右图（无图自动折叠为全宽卡片）"},
+    {"id": "closing_cta", "name": "结束致谢页", "desc": "行动建议/请批事项 + 致谢收尾"},
+]
+
+
+# ---------------------------------------------------------------------------
+# Strict Pydantic Contract: TemplateSlideSpec
+# ---------------------------------------------------------------------------
+
+
+class TemplateHeader(BaseModel):
+    kicker: str = ""
+    title: str = "未命名标题"
+    subtitle: str = ""
+
+
+class TemplateCardItem(BaseModel):
+    metric: str = ""
+    label: str = ""
+    detail: str = ""
+
+
+class TemplateTableData(BaseModel):
+    headers: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+
+
+class TemplateStepItem(BaseModel):
+    step: str = ""
+    title: str = ""
+    detail: str = ""
+
+
+class TemplateIllustrationSlot(BaseModel):
+    enabled: bool = False
+    prompt: str = ""
+    placement: Literal["left", "right"] = "right"
+    asset_path: Optional[str] = None
+    asset_url: Optional[str] = None
+
+
+class TemplateSlots(BaseModel):
+    cards: list[TemplateCardItem] = Field(default_factory=list)
+    bullets: list[str] = Field(default_factory=list)
+    table: TemplateTableData = Field(default_factory=TemplateTableData)
+    steps: list[TemplateStepItem] = Field(default_factory=list)
+    illustration: TemplateIllustrationSlot = Field(default_factory=TemplateIllustrationSlot)
+    meta_line: str = ""
+    section_num: str = "01"
+    callout: str = ""
+
+
+class TemplateSlideSpec(BaseModel):
+    layout_id: LayoutId = "kpi_cards_3"
+    theme_id: str = "default"
+    header: TemplateHeader = Field(default_factory=TemplateHeader)
+    slots: TemplateSlots = Field(default_factory=TemplateSlots)
+    footer_note: str = ""
+    speaker_notes: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Theme & Color Utilities
+# ---------------------------------------------------------------------------
+
+
+def _normalize_hex(raw: Optional[str], fallback: str = "#1E3A8A") -> str:
+    s = (raw or "").strip().lstrip("#")
+    if len(s) == 3 and all(c in "0123456789abcdefABCDEF" for c in s):
+        s = "".join(c * 2 for c in s)
+    if len(s) >= 6 and all(c in "0123456789abcdefABCDEF" for c in s[:6]):
+        return f"#{s[:6].upper()}"
+    return fallback.upper()
+
+
+def _hex_to_rgb_tuple(hex_color: str) -> tuple[int, int, int]:
+    c = _normalize_hex(hex_color, "#1E3A8A").lstrip("#")
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+
+
+def _rgb(hex_color: str) -> RGBColor:
+    r, g, b = _hex_to_rgb_tuple(hex_color)
+    return RGBColor(r, g, b)
+
+
+def _luminance(hex_color: str) -> float:
+    r, g, b = _hex_to_rgb_tuple(hex_color)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+
+
+def _mix_hex(c1: str, c2: str, t: float) -> str:
+    r1, g1, b1 = _hex_to_rgb_tuple(c1)
+    r2, g2, b2 = _hex_to_rgb_tuple(c2)
+    t = max(0.0, min(1.0, t))
+    r = int(round(r1 + (r2 - r1) * t))
+    g = int(round(g1 + (g2 - g1) * t))
+    b = int(round(b1 + (b2 - b1) * t))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def resolve_theme_tokens(palette: Optional[ColorPalette] = None) -> dict[str, Any]:
+    """Compute consistent light/dark design tokens from a project's 3-color palette."""
+    main = _normalize_hex(palette.main if palette else "#1E3A8A", "#1E3A8A")
+    bg = _normalize_hex(palette.secondary if palette else "#FFFFFF", "#FFFFFF")
+    accent = _normalize_hex(palette.accent if palette else "#0EA5E9", "#0EA5E9")
+    dark = _luminance(bg) < 0.38
+
+    if dark:
+        card = _mix_hex(bg, "#FFFFFF", 0.07)
+        card_alt = _mix_hex(bg, "#FFFFFF", 0.11)
+        border = _mix_hex(bg, "#FFFFFF", 0.16)
+        ink = "#F8FAFC"
+        muted = "#CBD5E1"
+        subtle_main = _mix_hex(bg, main, 0.24)
+        cover_bg = _mix_hex(bg, main, 0.18)
+    else:
+        card = "#F8FAFC"
+        card_alt = _mix_hex(main, "#FFFFFF", 0.92)
+        border = "#E2E8F0"
+        ink = "#0F172A"
+        muted = "#475569"
+        subtle_main = _mix_hex(main, "#FFFFFF", 0.89)
+        cover_bg = _mix_hex(main, "#0F172A", 0.25)
+
+    on_main = "#FFFFFF" if _luminance(main) < 0.62 else "#0F172A"
+    on_cover = "#FFFFFF" if _luminance(cover_bg) < 0.62 else "#0F172A"
+    return {
+        "dark": dark,
+        "main": main,
+        "accent": accent,
+        "bg": bg,
+        "card": card,
+        "card_alt": card_alt,
+        "border": border,
+        "ink": ink,
+        "muted": muted,
+        "subtle_main": subtle_main,
+        "on_main": on_main,
+        "cover_bg": cover_bg,
+        "on_cover": on_cover,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Text Fitting & Audit Helpers
+# ---------------------------------------------------------------------------
+
+
+def _visual_len(text: str) -> float:
+    total = 0.0
+    for ch in text or "":
+        if ord(ch) > 127:
+            total += 1.0
+        elif ch == " ":
+            total += 0.35
+        else:
+            total += 0.56
+    return total
+
+
+def _estimate_lines(text: str, box_w_in: float, font_pt: float) -> int:
+    # Approximate em width in inches: font_pt / 72.0
+    em_in = max(0.05, font_pt / 72.0)
+    chars_per_line = max(4.0, (box_w_in - 0.12) / em_in)
+    lines = 0
+    for para in (text or "").splitlines() or [""]:
+        vw = _visual_len(para)
+        lines += max(1, int((vw + chars_per_line - 1e-6) // chars_per_line))
+    return max(1, lines)
+
+
+def _fit_font_pt(
+    text: str,
+    *,
+    box_w_in: float,
+    box_h_in: float,
+    base_pt: float,
+    min_pt: float = MIN_BODY_PT,
+    line_height: float = 1.28,
+) -> float:
+    pt = float(base_pt)
+    while pt > min_pt:
+        est_lines = _estimate_lines(text, box_w_in, pt)
+        needed_h = est_lines * (pt / 72.0) * line_height
+        if needed_h <= box_h_in * 0.96:
+            return round(pt, 1)
+        pt -= 1.0
+    return round(max(min_pt, pt), 1)
+
+
+def audit_template_spec(spec: TemplateSlideSpec) -> list[str]:
+    """Return lightweight warnings about overly dense copy or missing slots."""
+    warnings: list[str] = []
+    if len(spec.header.title.strip()) > 36:
+        warnings.append("标题超过 36 字，建议精简为一句结论型标题。")
+    if spec.layout_id == "kpi_cards_3" and len(spec.slots.cards) > 4:
+        warnings.append("KPI 卡片超过 4 张，建议精简或拆分页面。")
+    if spec.layout_id == "process_timeline" and len(spec.slots.steps) > 5:
+        warnings.append("流程步骤超过 5 步，建议合并关键阶段。")
+    if spec.layout_id == "comparison_table":
+        if not spec.slots.table.headers:
+            warnings.append("对比表缺少表头字段。")
+        elif len(spec.slots.table.headers) > 6:
+            warnings.append("表格列数超过 6 列，窄屏可能显得拥挤。")
+        if len(spec.slots.table.rows) > 7:
+            warnings.append("表格行数超过 7 行，建议拆分为两页。")
+    total_chars = sum(len(b) for b in spec.slots.bullets) + sum(
+        len(c.metric) + len(c.label) + len(c.detail) for c in spec.slots.cards
+    )
+    if total_chars > 360:
+        warnings.append(f"本页文本密度较高（{total_chars} 字），已启用自动缩字号。")
+    return warnings
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Inference from Existing SlideCard
+# ---------------------------------------------------------------------------
+
+_MD_SEP_ROW_RE = re.compile(r"^\s*\|?[\s:\-|]+\|?\s*$")
+_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*•·]+|\d+[.)、])\s*")
+_METRIC_RE = re.compile(r"([+\-<>≤≥~]?\s*\d+(?:\.\d+)?\s*(?:%|倍|万|亿|元|s|ms|分钟|小时|天|个月|年|路|类|项|GB|TB|kW|吨|x|X))")
+
+
+def _parse_markdown_table(content: str) -> Optional[TemplateTableData]:
+    lines = [ln.strip() for ln in (content or "").splitlines() if ln.strip().startswith("|") and ln.strip().endswith("|")]
+    if len(lines) < 2:
+        return None
+    raw_rows = [[c.strip().replace("**", "") for c in ln.strip("|").split("|")] for ln in lines]
+    data_rows = [r for i, r in enumerate(raw_rows) if not (i == 1 and all(re.match(r"^[:\-\s]+$", cell or "-") for cell in r))]
+    if len(data_rows) < 2:
+        return None
+    headers = data_rows[0]
+    n_cols = len(headers)
+    if n_cols == 0:
+        return None
+    rows = [(r + [""] * max(0, n_cols - len(r)))[:n_cols] for r in data_rows[1:]]
+    return TemplateTableData(headers=headers, rows=rows)
+
+
+def _clean_bullets(content: str) -> list[str]:
+    out: list[str] = []
+    for ln in (content or "").splitlines():
+        s = ln.strip()
+        if not s or (s.startswith("|") and s.endswith("|")) or _MD_SEP_ROW_RE.match(s):
+            continue
+        cleaned = _BULLET_PREFIX_RE.sub("", s).replace("**", "").strip()
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _extract_cards_from_bullets(bullets: list[str]) -> list[TemplateCardItem]:
+    cards: list[TemplateCardItem] = []
+    for idx, b in enumerate(bullets[:4]):
+        parts = re.split(r"[：:]\s*", b, maxsplit=1)
+        m = _METRIC_RE.search(b)
+        if m:
+            metric = m.group(1).strip()
+            label = parts[0].strip() if len(parts) > 1 and len(parts[0].strip()) <= 14 else f"核心指标 {idx + 1}"
+            detail = parts[1].strip() if len(parts) > 1 else b
+        elif len(parts) > 1:
+            metric = f"0{idx + 1}"
+            label = parts[0].strip()[:14]
+            detail = parts[1].strip()
+        else:
+            metric = f"0{idx + 1}"
+            label = b[:12]
+            detail = b
+        cards.append(TemplateCardItem(metric=metric, label=label, detail=detail))
+    return cards
+
+
+def infer_template_spec_from_slide(
+    slide: SlideCard,
+    *,
+    page_index: int = 0,
+    theme_id: str = "default",
+) -> TemplateSlideSpec:
+    """Deterministically map any `SlideCard` to the best-fitting `TemplateSlideSpec` (0 LLM calls)."""
+    role = (slide.page_role or "").strip()
+    title = (slide.title or "").replace("**", "").strip() or f"第 {page_index + 1} 页"
+    content = (slide.content or "").strip()
+    bullets = _clean_bullets(content)
+    table = _parse_markdown_table(content)
+
+    # Pick illustration if slide already has a local image/asset or explicit transparent prompt
+    asset_path: Optional[str] = None
+    if slide.asset_paths:
+        for ap in slide.asset_paths:
+            if ap and Path(ap).exists():
+                asset_path = ap
+                break
+    elif slide.extracted_assets:
+        for ea in slide.extracted_assets:
+            if ea.enabled and ea.cropped_path and Path(ea.cropped_path).exists():
+                asset_path = ea.cropped_path
+                break
+    trans_prompt = (slide.layer_plan.transparent_asset_prompt if slide.layer_plan else "") or ""
+
+    if role == "封面页":
+        sub = bullets[0] if bullets else ""
+        meta_line = " ｜ ".join(bullets[1:3]) if len(bullets) > 1 else ""
+        return TemplateSlideSpec(
+            layout_id="cover_hero",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="", title=title, subtitle=sub),
+            slots=TemplateSlots(
+                meta_line=meta_line,
+                illustration=TemplateIllustrationSlot(
+                    enabled=bool(asset_path),
+                    asset_path=asset_path,
+                    prompt=trans_prompt,
+                ),
+            ),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if role == "目录页":
+        toc_items = [
+            TemplateStepItem(step=f"{i + 1:02d}", title=b, detail="")
+            for i, b in enumerate(bullets[:6])
+        ]
+        return TemplateSlideSpec(
+            layout_id="toc_grid",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="CONTENTS", title=title or "目录", subtitle=""),
+            slots=TemplateSlots(steps=toc_items),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if role == "章节过渡页":
+        m_num = re.search(r"([0-9]{1,2}|[一二三四五六七八九十])", title)
+        sec_num = m_num.group(1) if m_num else f"{page_index + 1:02d}"
+        if sec_num.isdigit():
+            sec_num = f"{int(sec_num):02d}"
+        return TemplateSlideSpec(
+            layout_id="section_divider",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="CHAPTER", title=title, subtitle=bullets[0] if bullets else ""),
+            slots=TemplateSlots(section_num=sec_num),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if role == "结束页":
+        return TemplateSlideSpec(
+            layout_id="closing_cta",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="NEXT STEPS", title=title, subtitle=bullets[0] if len(bullets) == 1 else ""),
+            slots=TemplateSlots(bullets=bullets[:4]),
+            footer_note="感谢聆听 · 敬请指正",
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if table is not None:
+        callout = bullets[0] if bullets else ""
+        return TemplateSlideSpec(
+            layout_id="comparison_table",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="对比分析", title=title, subtitle=""),
+            slots=TemplateSlots(table=table, callout=callout),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if asset_path or (slide.layer_plan and slide.layer_plan.recommended_mode == "hybrid_layered"):
+        return TemplateSlideSpec(
+            layout_id="split_media_text",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="方案解读", title=title, subtitle=""),
+            slots=TemplateSlots(
+                bullets=bullets[:5] or ([content] if content else []),
+                illustration=TemplateIllustrationSlot(
+                    enabled=bool(asset_path or trans_prompt),
+                    prompt=trans_prompt,
+                    placement="left" if (slide.layer_plan and slide.layer_plan.illustration_placement == "left") else "right",
+                    asset_path=asset_path,
+                ),
+            ),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    if re.search(r"流程|步骤|路径|路线|阶段|里程碑|时间轴|roadmap|timeline", title, re.I) and len(bullets) >= 3:
+        steps: list[TemplateStepItem] = []
+        for i, b in enumerate(bullets[:5]):
+            parts = re.split(r"[：:]\s*", b, maxsplit=1)
+            steps.append(
+                TemplateStepItem(
+                    step=f"{i + 1:02d}",
+                    title=parts[0].strip()[:18],
+                    detail=parts[1].strip() if len(parts) > 1 else "",
+                )
+            )
+        return TemplateSlideSpec(
+            layout_id="process_timeline",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="实施路径", title=title, subtitle=""),
+            slots=TemplateSlots(steps=steps),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    metric_hits = sum(1 for b in bullets if _METRIC_RE.search(b))
+    if 2 <= len(bullets) <= 4 and metric_hits >= 1:
+        return TemplateSlideSpec(
+            layout_id="kpi_cards_3",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="核心要点", title=title, subtitle=""),
+            slots=TemplateSlots(cards=_extract_cards_from_bullets(bullets)),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    return TemplateSlideSpec(
+        layout_id="split_media_text",
+        theme_id=theme_id,
+        header=TemplateHeader(kicker="核心观点", title=title, subtitle=""),
+        slots=TemplateSlots(
+            bullets=bullets[:6] or ([content] if content else []),
+            illustration=TemplateIllustrationSlot(enabled=False),
+        ),
+        speaker_notes=slide.speaker_notes or "",
+    )
+
+
+# ---------------------------------------------------------------------------
+# python-pptx Drawing Helpers
+# ---------------------------------------------------------------------------
+
+
+def _set_bg(slide: Any, hex_color: str) -> None:
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = _rgb(hex_color)
+
+
+def _add_rect(
+    slide: Any,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    *,
+    fill_hex: Optional[str] = None,
+    border_hex: Optional[str] = None,
+    border_pt: float = 0.75,
+    rounded: bool = False,
+    radius: float = 0.08,
+) -> Any:
+    shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
+    sh = slide.shapes.add_shape(shape_type, Inches(x), Inches(y), Inches(w), Inches(h))
+    if rounded:
+        try:
+            sh.adjustments[0] = radius
+        except Exception:
+            pass
+    if fill_hex:
+        sh.fill.solid()
+        sh.fill.fore_color.rgb = _rgb(fill_hex)
+    else:
+        sh.fill.background()
+    if border_hex:
+        sh.line.color.rgb = _rgb(border_hex)
+        sh.line.width = Pt(border_pt)
+    else:
+        sh.line.fill.background()
+    return sh
+
+
+def _add_text(
+    slide: Any,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    text: str,
+    *,
+    font_face: str,
+    size_pt: float,
+    color_hex: str,
+    bold: bool = False,
+    align: PP_ALIGN = PP_ALIGN.LEFT,
+    valign: MSO_ANCHOR = MSO_ANCHOR.TOP,
+    auto_shrink_min: Optional[float] = None,
+    line_spacing: float = 1.25,
+) -> Any:
+    tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = valign
+    tf.margin_left = Inches(0.03)
+    tf.margin_right = Inches(0.03)
+    tf.margin_top = Inches(0.02)
+    tf.margin_bottom = Inches(0.02)
+
+    final_pt = size_pt
+    if auto_shrink_min is not None:
+        final_pt = _fit_font_pt(text, box_w_in=w, box_h_in=h, base_pt=size_pt, min_pt=auto_shrink_min, line_height=line_spacing)
+
+    lines = (text or "").splitlines() or [""]
+    for i, line in enumerate(lines):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = align
+        p.line_spacing = line_spacing
+        p.space_after = Pt(4 if len(lines) > 1 else 0)
+        run = p.add_run()
+        run.text = line
+        run.font.name = font_face
+        run.font.size = Pt(final_pt)
+        run.font.bold = bold
+        run.font.color.rgb = _rgb(color_hex)
+    return tb
+
+
+def _try_load_valid_image(path_str: Optional[str]) -> Optional[tuple[bytes, int, int]]:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        return None
+    try:
+        raw = p.read_bytes()
+        with Image.open(io.BytesIO(raw)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0:
+                return None
+            return raw, w, h
+    except Exception as exc:
+        logger.warning("Template illustration unavailable (%s): %s", p, exc)
+        return None
+
+
+def _place_image_contain(slide: Any, raw: bytes, img_w: int, img_h: int, x: float, y: float, w: float, h: float) -> Any:
+    scale = min(w / img_w, h / img_h)
+    dw = img_w * scale
+    dh = img_h * scale
+    ox = x + (w - dw) / 2.0
+    oy = y + (h - dh) / 2.0
+    return slide.shapes.add_picture(io.BytesIO(raw), Inches(ox), Inches(oy), width=Inches(dw), height=Inches(dh))
+
+
+def _render_standard_header(
+    slide: Any,
+    spec: TemplateSlideSpec,
+    tokens: dict[str, Any],
+    *,
+    font_face: str,
+    w_in: float,
+    margin_x: float,
+) -> float:
+    content_w = w_in - 2 * margin_x
+    top = 0.52
+    # Accent pill bar + kicker
+    _add_rect(slide, margin_x, top, 0.42, 0.06, fill_hex=tokens["accent"], rounded=True, radius=0.5)
+    if spec.header.kicker:
+        _add_text(
+            slide,
+            margin_x + 0.54,
+            top - 0.11,
+            4.5,
+            0.28,
+            spec.header.kicker.upper(),
+            font_face=font_face,
+            size_pt=11,
+            color_hex=tokens["accent"],
+            bold=True,
+        )
+    title_y = top + 0.22
+    title_h = 0.72
+    _add_text(
+        slide,
+        margin_x,
+        title_y,
+        content_w,
+        title_h,
+        spec.header.title,
+        font_face=font_face,
+        size_pt=26,
+        color_hex=tokens["ink"],
+        bold=True,
+        valign=MSO_ANCHOR.MIDDLE,
+        auto_shrink_min=MIN_TITLE_PT,
+        line_spacing=1.18,
+    )
+    cursor_y = title_y + title_h
+    if spec.header.subtitle:
+        _add_text(
+            slide,
+            margin_x,
+            cursor_y,
+            content_w,
+            0.38,
+            spec.header.subtitle,
+            font_face=font_face,
+            size_pt=13,
+            color_hex=tokens["muted"],
+            auto_shrink_min=MIN_BODY_PT,
+        )
+        cursor_y += 0.44
+    else:
+        cursor_y += 0.14
+    _add_rect(slide, margin_x, cursor_y, content_w, 0.015, fill_hex=tokens["border"])
+    return cursor_y + 0.24
+
+
+def _render_footer(
+    slide: Any,
+    text: str,
+    tokens: dict[str, Any],
+    *,
+    font_face: str,
+    w_in: float,
+    h_in: float,
+    margin_x: float,
+    page_num: Optional[int] = None,
+) -> None:
+    if text:
+        _add_text(
+            slide,
+            margin_x,
+            h_in - 0.46,
+            w_in - 2 * margin_x - 0.9,
+            0.30,
+            text,
+            font_face=font_face,
+            size_pt=11,
+            color_hex=tokens["muted"],
+            auto_shrink_min=MIN_BODY_PT,
+        )
+    if page_num is not None:
+        _add_text(
+            slide,
+            w_in - margin_x - 0.7,
+            h_in - 0.46,
+            0.7,
+            0.30,
+            f"{page_num:02d}",
+            font_face=font_face,
+            size_pt=11,
+            color_hex=tokens["muted"],
+            bold=True,
+            align=PP_ALIGN.RIGHT,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Per-Layout Renderers
+# ---------------------------------------------------------------------------
+
+
+def render_template_slide_to_pptx(
+    slide_obj: Any,
+    spec: TemplateSlideSpec,
+    *,
+    palette: Optional[ColorPalette] = None,
+    font_face: str = "微软雅黑",
+    slide_w_in: float = 13.333,
+    slide_h_in: float = 7.5,
+    page_num: Optional[int] = None,
+) -> dict[str, Any]:
+    """Render a single `TemplateSlideSpec` into native PowerPoint shapes."""
+    tokens = resolve_theme_tokens(palette)
+    margin_x = 0.72 if slide_w_in >= 11.5 else 0.56
+    content_w = slide_w_in - 2 * margin_x
+    layout = spec.layout_id
+    stats: dict[str, Any] = {"layout_id": layout, "has_illustration": False}
+
+    # 1. Cover Hero
+    if layout == "cover_hero":
+        _set_bg(slide_obj, tokens["cover_bg"])
+        # Decorative subtle side panel
+        _add_rect(slide_obj, 0, 0, 0.22, slide_h_in, fill_hex=tokens["accent"])
+        img_info = _try_load_valid_image(spec.slots.illustration.asset_path) if spec.slots.illustration.enabled else None
+        text_w = content_w * (0.62 if img_info else 0.88)
+        _add_rect(slide_obj, margin_x + 0.15, slide_h_in * 0.28, 0.9, 0.08, fill_hex=tokens["accent"], rounded=True, radius=0.5)
+        _add_text(
+            slide_obj,
+            margin_x + 0.15,
+            slide_h_in * 0.32,
+            text_w,
+            slide_h_in * 0.30,
+            spec.header.title,
+            font_face=font_face,
+            size_pt=40 if slide_w_in >= 11.5 else 34,
+            color_hex=tokens["on_cover"],
+            bold=True,
+            valign=MSO_ANCHOR.MIDDLE,
+            auto_shrink_min=MIN_COVER_TITLE_PT,
+            line_spacing=1.18,
+        )
+        if spec.header.subtitle:
+            _add_text(
+                slide_obj,
+                margin_x + 0.15,
+                slide_h_in * 0.64,
+                text_w,
+                0.75,
+                spec.header.subtitle,
+                font_face=font_face,
+                size_pt=18,
+                color_hex=_mix_hex(tokens["on_cover"], tokens["cover_bg"], 0.22),
+                auto_shrink_min=13.0,
+            )
+        if spec.slots.meta_line:
+            _add_text(
+                slide_obj,
+                margin_x + 0.15,
+                slide_h_in * 0.82,
+                text_w,
+                0.42,
+                spec.slots.meta_line,
+                font_face=font_face,
+                size_pt=13,
+                color_hex=_mix_hex(tokens["on_cover"], tokens["cover_bg"], 0.34),
+            )
+        if img_info:
+            _place_image_contain(
+                slide_obj, img_info[0], img_info[1], img_info[2],
+                margin_x + content_w * 0.65, slide_h_in * 0.18, content_w * 0.34, slide_h_in * 0.64,
+            )
+            stats["has_illustration"] = True
+        return stats
+
+    # 2. Section Divider
+    if layout == "section_divider":
+        _set_bg(slide_obj, tokens["cover_bg"])
+        _add_rect(slide_obj, slide_w_in - 0.18, 0, 0.18, slide_h_in, fill_hex=tokens["accent"])
+        _add_text(
+            slide_obj,
+            margin_x + 0.2,
+            slide_h_in * 0.24,
+            3.2,
+            1.2,
+            spec.slots.section_num or "01",
+            font_face=font_face,
+            size_pt=64,
+            color_hex=tokens["accent"],
+            bold=True,
+        )
+        _add_text(
+            slide_obj,
+            margin_x + 0.2,
+            slide_h_in * 0.44,
+            content_w * 0.85,
+            1.2,
+            spec.header.title,
+            font_face=font_face,
+            size_pt=36,
+            color_hex=tokens["on_cover"],
+            bold=True,
+            auto_shrink_min=MIN_COVER_TITLE_PT,
+        )
+        if spec.header.subtitle:
+            _add_text(
+                slide_obj,
+                margin_x + 0.2,
+                slide_h_in * 0.64,
+                content_w * 0.78,
+                0.7,
+                spec.header.subtitle,
+                font_face=font_face,
+                size_pt=16,
+                color_hex=_mix_hex(tokens["on_cover"], tokens["cover_bg"], 0.24),
+                auto_shrink_min=12.0,
+            )
+        return stats
+
+    # Standard light/dark canvas for body layouts
+    _set_bg(slide_obj, tokens["bg"])
+
+    # 3. TOC Grid
+    if layout == "toc_grid":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        items = spec.slots.steps[:6] or [
+            TemplateStepItem(step=f"{i + 1:02d}", title=b) for i, b in enumerate(spec.slots.bullets[:6])
+        ]
+        n = max(1, len(items))
+        cols = 2
+        rows = (n + 1) // 2
+        gap_x, gap_y = 0.34, 0.28
+        card_w = (content_w - gap_x) / cols
+        avail_h = slide_h_in - body_y - 0.72
+        card_h = min(1.38, max(0.76, (avail_h - gap_y * (rows - 1)) / max(1, rows)))
+        for idx, item in enumerate(items):
+            r, c = divmod(idx, cols)
+            cx = margin_x + c * (card_w + gap_x)
+            cy = body_y + r * (card_h + gap_y)
+            _add_rect(slide_obj, cx, cy, card_w, card_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.08)
+            _add_rect(slide_obj, cx + 0.22, cy + (card_h - 0.56) / 2.0, 0.64, 0.56, fill_hex=tokens["main"], rounded=True, radius=0.2)
+            _add_text(
+                slide_obj, cx + 0.22, cy + (card_h - 0.56) / 2.0, 0.64, 0.56,
+                item.step or f"{idx + 1:02d}",
+                font_face=font_face, size_pt=17, color_hex=tokens["on_main"], bold=True,
+                align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE,
+            )
+            _add_text(
+                slide_obj, cx + 1.02, cy + 0.14, card_w - 1.24, card_h - 0.28,
+                item.title,
+                font_face=font_face, size_pt=17, color_hex=tokens["ink"], bold=True,
+                valign=MSO_ANCHOR.MIDDLE, auto_shrink_min=12.0,
+            )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 4. KPI Cards (2~4 equal columns)
+    if layout == "kpi_cards_3":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        cards = spec.slots.cards[:4] or _extract_cards_from_bullets(spec.slots.bullets[:4])
+        if not cards:
+            cards = [TemplateCardItem(metric="01", label="核心要点", detail="请编辑本页指标卡片内容")]
+        n = len(cards)
+        gap = 0.28
+        card_w = (content_w - gap * (n - 1)) / n
+        card_h = min(3.75, max(2.2, slide_h_in - body_y - (1.28 if spec.slots.callout else 0.85)))
+        for idx, card in enumerate(cards):
+            cx = margin_x + idx * (card_w + gap)
+            _add_rect(slide_obj, cx, body_y + 0.12, card_w, card_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.06)
+            _add_rect(slide_obj, cx, body_y + 0.12, card_w, 0.10, fill_hex=tokens["main"] if idx % 2 == 0 else tokens["accent"])
+            _add_text(
+                slide_obj, cx + 0.26, body_y + 0.42, card_w - 0.52, 0.95,
+                card.metric or f"0{idx + 1}",
+                font_face=font_face, size_pt=38 if n <= 3 else 32, color_hex=tokens["main"], bold=True,
+                valign=MSO_ANCHOR.MIDDLE, auto_shrink_min=20.0,
+            )
+            _add_text(
+                slide_obj, cx + 0.26, body_y + 1.42, card_w - 0.52, 0.48,
+                card.label,
+                font_face=font_face, size_pt=16, color_hex=tokens["ink"], bold=True,
+                auto_shrink_min=12.0,
+            )
+            if card.detail:
+                _add_text(
+                    slide_obj, cx + 0.26, body_y + 1.98, card_w - 0.52, card_h - 2.02,
+                    card.detail,
+                    font_face=font_face, size_pt=13, color_hex=tokens["muted"],
+                    auto_shrink_min=MIN_BODY_PT, line_spacing=1.32,
+                )
+        if spec.slots.callout:
+            cy = body_y + card_h + 0.30
+            _add_rect(slide_obj, margin_x, cy, content_w, 0.58, fill_hex=tokens["subtle_main"], rounded=True, radius=0.14)
+            _add_text(
+                slide_obj, margin_x + 0.24, cy, content_w - 0.48, 0.58,
+                spec.slots.callout,
+                font_face=font_face, size_pt=12.5, color_hex=tokens["ink"], bold=True,
+                valign=MSO_ANCHOR.MIDDLE, auto_shrink_min=MIN_BODY_PT,
+            )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 5. Native Comparison Table
+    if layout == "comparison_table":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        headers = spec.slots.table.headers or ["维度", "现状", "目标"]
+        rows = spec.slots.table.rows[:8]
+        n_cols = len(headers)
+        n_rows = len(rows) + 1
+        has_callout = bool(spec.slots.callout)
+        avail_h = slide_h_in - body_y - (1.35 if has_callout else 0.78)
+        table_h = max(1.2, min(avail_h, 0.62 + 0.56 * len(rows) if rows else 0.9))
+
+        gf = slide_obj.shapes.add_table(n_rows, n_cols, Inches(margin_x), Inches(body_y + 0.08), Inches(content_w), Inches(table_h))
+        tbl = gf.table
+        col_w = content_w / n_cols
+        for ci in range(n_cols):
+            tbl.columns[ci].width = Inches(col_w)
+
+        hdr_h = min(0.68, table_h * (1.0 if not rows else 0.32))
+        tbl.rows[0].height = Inches(hdr_h)
+        if rows:
+            rh = max(0.32, (table_h - hdr_h) / len(rows))
+            for ri in range(1, n_rows):
+                tbl.rows[ri].height = Inches(rh)
+
+        body_pt = max(MIN_BODY_PT, 12.5 if len(rows) <= 5 and n_cols <= 4 else 11.0)
+        for ci, h_txt in enumerate(headers):
+            cell = tbl.cell(0, ci)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = _rgb(tokens["main"])
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.text_frame.word_wrap = True
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.LEFT
+            r = p.add_run()
+            r.text = str(h_txt)
+            r.font.name = font_face
+            r.font.size = Pt(body_pt + 0.5)
+            r.font.bold = True
+            r.font.color.rgb = _rgb(tokens["on_main"])
+
+        for ri, r_vals in enumerate(rows, start=1):
+            row_fill = tokens["card"] if ri % 2 == 1 else tokens["card_alt"]
+            for ci in range(n_cols):
+                val = str(r_vals[ci]) if ci < len(r_vals) else ""
+                cell = tbl.cell(ri, ci)
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = _rgb(row_fill)
+                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                cell.text_frame.word_wrap = True
+                p = cell.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.LEFT
+                r = p.add_run()
+                r.text = val
+                r.font.name = font_face
+                r.font.size = Pt(body_pt)
+                r.font.bold = ci == 0
+                r.font.color.rgb = _rgb(tokens["ink"] if ci == 0 else tokens["muted"])
+
+        if has_callout:
+            cy = body_y + table_h + 0.28
+            _add_rect(slide_obj, margin_x, cy, content_w, 0.58, fill_hex=tokens["subtle_main"], rounded=True, radius=0.14)
+            _add_text(
+                slide_obj, margin_x + 0.24, cy, content_w - 0.48, 0.58,
+                spec.slots.callout,
+                font_face=font_face, size_pt=12.5, color_hex=tokens["ink"], bold=True,
+                valign=MSO_ANCHOR.MIDDLE, auto_shrink_min=MIN_BODY_PT,
+            )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 6. Process Timeline (3~5 horizontal steps)
+    if layout == "process_timeline":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        steps = spec.slots.steps[:5] or [
+            TemplateStepItem(step=f"{i + 1:02d}", title=b[:16], detail=b) for i, b in enumerate(spec.slots.bullets[:5])
+        ]
+        if not steps:
+            steps = [TemplateStepItem(step="01", title="步骤一", detail="请编辑流程内容")]
+        n = len(steps)
+        gap = 0.24
+        step_w = (content_w - gap * (n - 1)) / n
+        node_y = body_y + 0.55
+        node_d = 0.68
+        # Horizontal connector line behind nodes
+        if n > 1:
+            _add_rect(
+                slide_obj,
+                margin_x + step_w / 2.0,
+                node_y + node_d / 2.0 - 0.03,
+                content_w - step_w,
+                0.06,
+                fill_hex=tokens["border"],
+            )
+        card_top = node_y + node_d + 0.34
+        card_h = min(3.1, max(1.8, slide_h_in - card_top - 0.72))
+        for idx, st in enumerate(steps):
+            sx = margin_x + idx * (step_w + gap)
+            circle = slide_obj.shapes.add_shape(
+                MSO_SHAPE.OVAL,
+                Inches(sx + (step_w - node_d) / 2.0),
+                Inches(node_y),
+                Inches(node_d),
+                Inches(node_d),
+            )
+            circle.fill.solid()
+            circle.fill.fore_color.rgb = _rgb(tokens["main"] if idx % 2 == 0 else tokens["accent"])
+            circle.line.fill.background()
+            _add_text(
+                slide_obj, sx + (step_w - node_d) / 2.0, node_y, node_d, node_d,
+                st.step or f"{idx + 1:02d}",
+                font_face=font_face, size_pt=16, color_hex=tokens["on_main"], bold=True,
+                align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE,
+            )
+            _add_rect(slide_obj, sx, card_top, step_w, card_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.07)
+            _add_text(
+                slide_obj, sx + 0.2, card_top + 0.24, step_w - 0.4, 0.56,
+                st.title,
+                font_face=font_face, size_pt=15, color_hex=tokens["ink"], bold=True,
+                align=PP_ALIGN.CENTER, auto_shrink_min=12.0,
+            )
+            if st.detail:
+                _add_text(
+                    slide_obj, sx + 0.2, card_top + 0.88, step_w - 0.4, card_h - 1.06,
+                    st.detail,
+                    font_face=font_face, size_pt=12.5, color_hex=tokens["muted"],
+                    auto_shrink_min=MIN_BODY_PT, line_spacing=1.32,
+                )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 7. Closing CTA
+    if layout == "closing_cta":
+        _set_bg(slide_obj, tokens["cover_bg"])
+        _add_rect(slide_obj, 0, slide_h_in - 0.22, slide_w_in, 0.22, fill_hex=tokens["accent"])
+        _add_text(
+            slide_obj, margin_x, 1.05, content_w, 0.95,
+            spec.header.title,
+            font_face=font_face, size_pt=38, color_hex=tokens["on_cover"], bold=True,
+            align=PP_ALIGN.CENTER, auto_shrink_min=MIN_COVER_TITLE_PT,
+        )
+        items = spec.slots.bullets[:3]
+        if items:
+            n = len(items)
+            gap = 0.32
+            cw = (content_w - gap * (n - 1)) / n
+            cy = 2.65
+            ch = 2.55
+            for idx, txt in enumerate(items):
+                cx = margin_x + idx * (cw + gap)
+                _add_rect(
+                    slide_obj, cx, cy, cw, ch,
+                    fill_hex=_mix_hex(tokens["cover_bg"], "#FFFFFF", 0.09),
+                    border_hex=_mix_hex(tokens["cover_bg"], "#FFFFFF", 0.20),
+                    rounded=True, radius=0.07,
+                )
+                _add_text(
+                    slide_obj, cx + 0.26, cy + 0.28, cw - 0.52, 0.5,
+                    f"0{idx + 1}",
+                    font_face=font_face, size_pt=20, color_hex=tokens["accent"], bold=True,
+                )
+                _add_text(
+                    slide_obj, cx + 0.26, cy + 0.85, cw - 0.52, ch - 1.08,
+                    txt,
+                    font_face=font_face, size_pt=14, color_hex=tokens["on_cover"],
+                    auto_shrink_min=MIN_BODY_PT, line_spacing=1.35,
+                )
+        if spec.footer_note or spec.header.subtitle:
+            _add_text(
+                slide_obj, margin_x, slide_h_in - 1.05, content_w, 0.48,
+                spec.footer_note or spec.header.subtitle,
+                font_face=font_face, size_pt=14,
+                color_hex=_mix_hex(tokens["on_cover"], tokens["cover_bg"], 0.28),
+                align=PP_ALIGN.CENTER,
+            )
+        return stats
+
+    # 8. Split Media + Text (gracefully collapses to full-width cards when no image!)
+    body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+    img_info = _try_load_valid_image(spec.slots.illustration.asset_path) if spec.slots.illustration.enabled else None
+    avail_h = slide_h_in - body_y - 0.78
+    bullets = spec.slots.bullets[:6]
+    if not bullets and spec.slots.cards:
+        bullets = [f"{c.label}：{c.detail}".strip("：") for c in spec.slots.cards[:6]]
+
+    if img_info:
+        gap = 0.42
+        media_w = content_w * 0.44
+        text_w = content_w - media_w - gap
+        if spec.slots.illustration.placement == "left":
+            media_x, text_x = margin_x, margin_x + media_w + gap
+        else:
+            text_x, media_x = margin_x, margin_x + text_w + gap
+        _add_rect(slide_obj, media_x, body_y + 0.08, media_w, avail_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.05)
+        _place_image_contain(slide_obj, img_info[0], img_info[1], img_info[2], media_x + 0.16, body_y + 0.24, media_w - 0.32, avail_h - 0.32)
+        stats["has_illustration"] = True
+    else:
+        text_x, text_w = margin_x, content_w
+
+    n_b = max(1, len(bullets))
+    b_gap = 0.18
+    row_h = min(1.12, max(0.56, (avail_h - b_gap * (n_b - 1)) / n_b))
+    for i, b in enumerate(bullets or ["请编辑本页要点内容"]):
+        by = body_y + 0.08 + i * (row_h + b_gap)
+        _add_rect(slide_obj, text_x, by, text_w, row_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.08)
+        _add_rect(slide_obj, text_x, by + 0.14, 0.08, row_h - 0.28, fill_hex=tokens["main"] if i % 2 == 0 else tokens["accent"])
+        _add_text(
+            slide_obj, text_x + 0.28, by + 0.06, text_w - 0.46, row_h - 0.12,
+            b,
+            font_face=font_face, size_pt=14.5, color_hex=tokens["ink"],
+            valign=MSO_ANCHOR.MIDDLE, auto_shrink_min=MIN_BODY_PT, line_spacing=1.25,
+        )
+    _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+    return stats
+
+
+def export_template_deck_pptx(
+    slides: Sequence[SlideCard],
+    output_path: Path,
+    *,
+    options: DeckOptions,
+    title: str = "Gemini PPT Studio",
+    font_face: Optional[str] = None,
+    specs_override: Optional[dict[str, TemplateSlideSpec]] = None,
+) -> Path:
+    """Export an entire deck using the deterministic Hybrid Template Engine (100% native PPTX)."""
+    w_in, h_in = slide_dimensions_inches(options.aspect_ratio)
+    face = font_face or ("Arial" if options.language == "en" else "微软雅黑")
+    palette = options.color_palette
+
+    prs = Presentation()
+    prs.slide_width = Inches(w_in)
+    prs.slide_height = Inches(h_in)
+    prs.core_properties.author = "Gemini PPT Studio"
+    prs.core_properties.title = title
+    blank = prs.slide_layouts[6]
+
+    notes_list: list[str] = []
+    for idx, slide in enumerate(slides):
+        if specs_override and slide.id in specs_override:
+            spec = specs_override[slide.id]
+        elif slide.template_spec:
+            spec = TemplateSlideSpec.model_validate(slide.template_spec)
+        else:
+            spec = infer_template_spec_from_slide(slide, page_index=idx)
+
+        slide_obj = prs.slides.add_slide(blank)
+        render_template_slide_to_pptx(
+            slide_obj,
+            spec,
+            palette=palette,
+            font_face=face,
+            slide_w_in=w_in,
+            slide_h_in=h_in,
+            page_num=None if spec.layout_id in ("cover_hero", "section_divider", "closing_cta") else idx + 1,
+        )
+        notes_list.append(spec.speaker_notes or slide.speaker_notes or "")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prs.save(str(output_path))
+    if any(n.strip() for n in notes_list):
+        inject_speaker_notes_to_pptx(output_path, notes_list)
+    return output_path

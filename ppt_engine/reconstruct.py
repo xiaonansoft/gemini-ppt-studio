@@ -126,7 +126,7 @@ def build_reconstruct_prompt(
         b = it.bounding_box
         if len(b) != 4:
             continue
-        lines.append(f"[{b[0]},{b[1]},{b[2]},{b[3]}] {it.original_text}")
+        lines.append(f"[{b[0]},{b[1]},{b[2]},{b[3]}] {it.new_text if it.new_text is not None else it.original_text}")
     ocr_block = "\n".join(lines) if lines else "(none)"
 
     return f"""你是 PPT 版式逆向工程师。下面是一张 {slide_w}x{slide_h}（16:9）的 PPT 效果图，以及从这张图识别出的全部文字及其 [ymin,xmin,ymax,xmax] 归一化坐标（0..1000）。
@@ -169,10 +169,18 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
-def _norm_box(box: Sequence[int] | None) -> Optional[list[int]]:
+def _norm_box(box: Sequence[int] | None, *, allow_thin_line: bool = False) -> Optional[list[int]]:
     if not box or len(box) < 4:
         return None
     y1, x1, y2, x2 = [max(0, min(1000, int(round(float(v))))) for v in box[:4]]
+    if allow_thin_line:
+        if y2 < y1:
+            y1, y2 = y2, y1
+        if x2 < x1:
+            x1, x2 = x2, x1
+        if y1 == y2 and x1 == x2:
+            return None
+        return [y1, x1, y2, x2]
     if y2 <= y1 or x2 <= x1:
         return None
     return [y1, x1, y2, x2]
@@ -395,13 +403,19 @@ class _PixelCalibrator:
         k = np.ones(3, dtype=np.float32) / 3.0
         sm = np.stack([np.convolve(line[:, c], k, mode="same") for c in range(3)], axis=1)
         seg = sm[lo:hi + 1]
-        # the "outside" colour is the median of the window just beyond the search range
-        out_lo = max(0, lo - max_edge - 10)
-        out_hi = min(n - 1, hi + max_edge + 10)
-        ring = np.concatenate([line[out_lo:max(out_lo + 1, lo - 1)], line[min(hi + 2, n - 1):out_hi]], axis=0)
-        if len(ring) < 4:
-            return []
-        base = np.median(ring, axis=0)
+        # Compute local reference background outside the search band when scanning a sub-range,
+        # or use the global median of the scanline (robust to containers covering <50% of the axis)
+        # when scanning the entire line (lo==0, hi==n-1).
+        if lo <= 2 and hi >= n - 3:
+            base = np.median(seg, axis=0)
+        else:
+            out_lo = max(0, lo - max(10, max_edge + 10))
+            out_hi = min(n, hi + max(10, max_edge + 10))
+            ring = np.concatenate([line[out_lo : max(out_lo, lo - 1)], line[min(hi + 2, n) : out_hi]], axis=0)
+            if len(ring) < 4:
+                base = np.median(seg, axis=0)
+            else:
+                base = np.median(ring, axis=0)
         diffs = np.linalg.norm(seg - base, axis=1)
         # local maxima of the difference along the segment
         cands: list[int] = []
@@ -635,7 +649,16 @@ def detect_multicolor_runs_from_pixels(
             continue
         px = sub[subink]
         blue = float(((px[:, 2] > px[:, 0] + 40)).mean())
-        cls = "B" if blue > 0.55 else "D"
+        red = float(((px[:, 0] > px[:, 2] + 45) & (px[:, 0] > px[:, 1] + 25)).mean())
+        green = float(((px[:, 1] > px[:, 0] + 35) & (px[:, 1] > px[:, 2] + 20)).mean())
+        if blue > 0.55:
+            cls = "B"
+        elif red > 0.55:
+            cls = "R"
+        elif green > 0.55:
+            cls = "G"
+        else:
+            cls = "D"
         med = np.median(px, axis=0)
         chars.append((c, cls, (float(med[0]), float(med[1]), float(med[2]))))
 
@@ -671,7 +694,7 @@ def detect_multicolor_runs_from_pixels(
 
 
 def _assemble_ocr_text(items: Sequence[OCRTextItem]) -> str:
-    return _compact("".join((it.new_text or it.original_text) for it in items))
+    return _compact("".join((it.new_text if it.new_text is not None else it.original_text) for it in items))
 
 
 def normalize_spec(spec: dict[str, Any], ocr_items: Sequence[OCRTextItem]) -> dict[str, Any]:
@@ -679,7 +702,7 @@ def normalize_spec(spec: dict[str, Any], ocr_items: Sequence[OCRTextItem]) -> di
     ocr_joined = _assemble_ocr_text(ocr_items)
     blocks: list[dict[str, Any]] = []
     for blk in spec.get("blocks") or []:
-        box = _norm_box(blk.get("box"))
+        box = _norm_box(blk.get("box"), allow_thin_line=(blk.get("role") == "line"))
         if not box:
             continue
         blk = dict(blk)
@@ -691,7 +714,7 @@ def normalize_spec(spec: dict[str, Any], ocr_items: Sequence[OCRTextItem]) -> di
             if ocr_joined and _compact(txt) not in ocr_joined:
                 snapped = None
                 for it in ocr_items:
-                    cand = it.new_text or it.original_text
+                    cand = it.new_text if it.new_text is not None else it.original_text
                     if _compact(cand) and _compact(cand) in _compact(txt):
                         if len(_compact(cand)) >= len(_compact(snapped or "")):
                             snapped = cand
@@ -731,7 +754,7 @@ def calibrate_spec(
         blk = dict(blk)
         blk["_idx"] = _idx
         role = blk.get("role")
-        box = _norm_box(blk.get("box"))
+        box = _norm_box(blk.get("box"), allow_thin_line=(role == "line"))
         if not box:
             continue
         blk["box"] = box
@@ -853,20 +876,21 @@ def top_up_missing_ocr_text(
             rendered.extend(_compact(str(v)) for v in (t.get("cols") or []))
             for r in t.get("rows") or []:
                 rendered.extend(_compact(str(v)) for v in r)
-    rendered_joined = "".join(rendered)
+    rendered_delimited = "\x00".join(r for r in rendered if r)
 
     blocks = list(spec.get("blocks") or [])
     for it in ocr_items:
         if getattr(it, "is_artistic", False) or len(it.bounding_box) != 4:
             continue
-        txt = _compact(it.new_text or it.original_text)
-        if not txt or txt in rendered_joined:
+        raw_txt = it.new_text if it.new_text is not None else it.original_text
+        txt = _compact(raw_txt)
+        if not txt or txt in rendered_delimited:
             continue
         blocks.append(
             {
                 "role": "text",
                 "box": [max(0, min(1000, int(v))) for v in it.bounding_box],
-                "text": (it.new_text or it.original_text).strip(),
+                "text": raw_txt.strip(),
                 "font_size_px": max(12.0, float(it.font_size or 18.0) * 1.6),
                 "color": _hex_or(getattr(it, "font_color", None), "#0F172A"),
                 "bold": str(getattr(it, "font_weight", "normal")).lower() == "bold",
@@ -1054,6 +1078,22 @@ def _add_textbox(
 
     lines = [p for p in str(text).split("\n")] or [""]
     align_enum = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}.get(align, PP_ALIGN.LEFT)
+    # Split runs across newline boundaries so multi-line runs never duplicate line 2+
+    run_lines: Optional[list[list[dict[str, Any]]]] = None
+    if runs:
+        split_lines: list[list[dict[str, Any]]] = [[]]
+        for r in runs:
+            rt = str(r.get("text") or "")
+            if not rt:
+                continue
+            parts = rt.split("\n")
+            for pi, part in enumerate(parts):
+                if part:
+                    split_lines[-1].append({**r, "text": part})
+                if pi < len(parts) - 1:
+                    split_lines.append([])
+        run_lines = split_lines
+
     for li, line in enumerate(lines):
         p = tf.paragraphs[0] if li == 0 else tf.add_paragraph()
         p.alignment = align_enum
@@ -1061,8 +1101,9 @@ def _add_textbox(
         p.space_after = Pt(0)
         if len(lines) > 1:
             p.line_spacing = 1.12
-        if runs and li == 0:
-            for r in runs:
+        line_runs = run_lines[li] if (run_lines and li < len(run_lines) and run_lines[li]) else None
+        if line_runs:
+            for r in line_runs:
                 rt = str(r.get("text") or "")
                 if not rt:
                     continue
@@ -1070,7 +1111,7 @@ def _add_textbox(
                 run.text = rt
                 run.font.name = font_face
                 run.font.size = Pt(font_pt)
-                run.font.bold = bool(r.get("bold", bold))
+                run.font.bold = bold if r.get("bold") is None else bool(r["bold"])
                 run.font.color.rgb = _rgb_color(_hex_or(r.get("color"), color_hex))
         else:
             run = p.add_run()
@@ -1127,7 +1168,11 @@ def _draw_table(
     total_wt = sum(weights) or 1.0
     for c_i in range(n_cols):
         tbl.columns[c_i].width = Inches(tw * (weights[c_i] / total_wt))
-    hdr_h = th / max(1, n_rows) * (1.15 if len(rows) >= 2 else 1.4)
+    if len(rows) == 0:
+        hdr_h = th
+    else:
+        raw_hdr_h = th / max(1, n_rows) * (1.15 if len(rows) >= 2 else 1.4)
+        hdr_h = min(th * 0.55, raw_hdr_h)
     tbl.rows[0].height = Inches(hdr_h)
     for r_i in range(1, n_rows):
         tbl.rows[r_i].height = Inches(max(0.16, (th - hdr_h) / max(1, n_rows - 1)))
@@ -1202,7 +1247,7 @@ def add_reconstructed_slide_to_pptx(
 
     for blk in blocks:
         role = blk.get("role")
-        box = _norm_box(blk.get("box"))
+        box = _norm_box(blk.get("box"), allow_thin_line=(role == "line"))
         if not box:
             continue
         y1, x1, y2, x2 = box
@@ -1365,10 +1410,14 @@ def _salvage_truncated_json(raw: str) -> Optional[dict[str, Any]]:
     cut = body.rstrip()
     # drop the incomplete trailing token (inside string / after comma)
     if in_str:
-        cut = cut[:cut.rfind('\n')] if '\n' in cut else cut[: cut.rfind(",")]
-    else:
-        while cut and cut[-1] in ",:":
-            cut = cut[:-1]
+        nl_idx = cut.rfind("\n")
+        comma_idx = cut.rfind(",")
+        cut_pos = nl_idx if nl_idx > 0 else comma_idx
+        if cut_pos <= 0:
+            return None
+        cut = cut[:cut_pos].rstrip()
+    while cut and cut[-1] in ",:":
+        cut = cut[:-1].rstrip()
     closer = "".join(reversed(stack))
     for attempt in (cut + closer, cut + "}" + closer, cut):
         try:
@@ -1455,7 +1504,9 @@ def reconstruct_slide_from_image(
     bg_bytes = buf.getvalue()
 
     if save_asset_fn is not None:
-        save_asset_fn("reconstruct_bg", bg_bytes)
+        saved_bg = save_asset_fn("reconstruct_bg_jpeg", bg_bytes)
+        if saved_bg is not None:
+            spec["background_image_path"] = str(saved_bg)
     return spec, bg_bytes
 
 
