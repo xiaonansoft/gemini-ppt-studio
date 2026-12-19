@@ -5,16 +5,13 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
-  Boxes,
   Calculator,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Download,
   Eye,
-  FileDown,
   FileText,
   GripVertical,
   Image as ImageIcon,
@@ -23,7 +20,6 @@ import {
   Loader2,
   MessageSquare,
   Mic,
-  Package,
   Palette,
   Play,
   Plus,
@@ -55,6 +51,7 @@ import type {
 import type { CostEstimate, DeckQAReport } from "../types_v2";
 import { BrandKitModal } from "./BrandKitModal";
 import { ColorStudioModal } from "./ColorStudioModal";
+import { ExportModal } from "./ExportModal";
 import { ReviewShareModal } from "./ReviewShareModal";
 import { SlideStudioModal } from "./SlideStudioModal";
 
@@ -94,12 +91,6 @@ interface Props {
   onProjectUpdated: (proj: Project) => void;
   onProjectImported?: (proj: Project) => void;
   onNotify: (msg: string, isError?: boolean) => void;
-}
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const DeckWorkspace: React.FC<Props> = ({
@@ -1722,224 +1713,24 @@ export const DeckWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Human-Friendly Export & Delivery Modal + Pre-flight Check + Export History */}
-      {exportDrawerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          onClick={() => setExportDrawerOpen(false)}
-        >
-          <div
-            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900">导出与一键交付</h3>
-                <p className="text-xs text-slate-500">
-                  已就绪 {exportableCount}/{project.pages.length} 页 · 自动写入演讲备注{project.brand_kit_id ? "与品牌 Logo" : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExportDrawerOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto p-6">
-              {/* Pre-flight Check Strip */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                <div className="mb-1.5 font-bold text-slate-700">上台前快速自检</div>
-                <div className="flex flex-wrap gap-3 text-[11px]">
-                  <span className={pendingCount === 0 ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>
-                    {pendingCount === 0 ? "✓ 全部页面已出图" : `⚠ 还有 ${pendingCount} 页未生图（导出将跳过）`}
-                  </span>
-                  <span className={dirtyCount === 0 ? "text-emerald-700" : "font-bold text-amber-700"}>
-                    {dirtyCount === 0 ? "✓ 画面与文案同步" : `⚠ ${dirtyCount} 页改了文案未重绘`}
-                  </span>
-                  <span className={totalQaIssues === 0 ? "text-emerald-700" : "font-bold text-amber-700"}>
-                    {totalQaIssues === 0 ? "✓ 无 QA 视觉告警" : `⚠ ${totalQaIssues} 处 QA 视觉告警`}
-                  </span>
-                </div>
-              </div>
-
-              {/* 3 Clear Delivery Options */}
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={!hasTextPages}
-                  onClick={() => handleExport("template_pptx")}
-                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-violet-500/80 bg-violet-50/70 p-4 text-left transition hover:bg-violet-100/70 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Layers className="mt-0.5 h-5 w-5 shrink-0 text-violet-700" />
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-extrabold text-violet-950">
-                      模板直出可编辑 PPTX（MVP 新引擎）
-                      <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10px] text-white">0 Token · 极速</span>
-                    </div>
-                    <div className="mt-1 text-xs text-violet-900/80">
-                      用 8 套高频原生商业版式直出 PPT 形状、原生表格与文本框，毫秒级导出、100% 锐利可改、零残影。
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!hasTextPages}
-                  onClick={() => handleExport("native_restyle_pptx")}
-                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-indigo-500/80 bg-indigo-50/70 p-4 text-left transition hover:bg-indigo-100/70 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-indigo-700" />
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-extrabold text-indigo-950">
-                      原生可编辑重排版 PPTX
-                      <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] text-white">真·可改</span>
-                    </div>
-                    <div className="mt-1 text-xs text-indigo-900/80">
-                      按页面文案直接用原生形状 / 卡片 / 箭头 / 文本框重排（零整页图、零残影、零错字），任何元素都能改字改色拖动，文件仅几百 KB。
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={generatedCount === 0}
-                  onClick={() => handleExport("poster_layer_pptx")}
-                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-sky-500/80 bg-sky-50/70 p-4 text-left transition hover:bg-sky-100/70 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-extrabold text-sky-950">
-                      海报分层版 PPTX
-                      <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] text-white">颜值+可改</span>
-                    </div>
-                    <div className="mt-1 text-xs text-sky-900/80">
-                      整页 2K 原图 100% 保留视觉（不改原海报），仅把文字区域透明挖空后叠原生可编辑文本框，改文字不失颜。
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={exportableCount === 0}
-                  onClick={() => handleExport("native_layered_pptx")}
-                  className="flex w-full items-start gap-3.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50/70 p-4 text-left transition hover:bg-emerald-100/70 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-950">
-                      日常可编辑 PPTX
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] text-white">推荐</span>
-                    </div>
-                    <div className="mt-1 text-xs text-emerald-900/80">
-                      表格/结构页输出原生 PPT 矢量与表格，视觉海报页自动无痕抠字变成可编辑文本框，拿到 PowerPoint / WPS 直接改字上台。
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={reconstructReadyCount === 0}
-                  onClick={() => handleExport("reconstruct_pptx")}
-                  className="flex w-full items-start gap-3.5 rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 text-left transition hover:bg-sky-100/60 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Boxes className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
-                  <div>
-                    <div className="text-sm font-bold text-sky-950">深度全元素可编辑 PPTX（逆向拆解）</div>
-                    <div className="mt-0.5 text-xs text-sky-900/75">
-                      将所有海报效果图也逆向拆解为独立原生卡片、形状、表格与文本框，适合后续深度二次改版。
-                    </div>
-                  </div>
-                </button>
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <button
-                    type="button"
-                    disabled={exportableCount === 0}
-                    onClick={() => handleExport("delivery_pack")}
-                    className="flex flex-col items-start gap-1 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-left transition hover:bg-indigo-100/60 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-900">
-                      <Package className="h-4 w-4 text-indigo-600" />
-                      一键交付套件 (.zip)
-                    </div>
-                    <div className="text-[11px] text-indigo-800/75">
-                      打包 可编辑PPTX + 审阅PDF + 演讲提词卡
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={generatedCount === 0}
-                    onClick={() => handleExport("image_pptx")}
-                    className="flex flex-col items-start gap-1 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                      <FileDown className="h-4 w-4 text-slate-600" />
-                      定稿零跑版 PPTX
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      高清整图封装，大屏演示 100% 不跑版
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={generatedCount === 0}
-                    onClick={() => handleExport("pdf")}
-                    className="flex flex-col items-start gap-1 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                      <FileDown className="h-4 w-4 text-slate-600" />
-                      审阅高清 PDF
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      适合微信/邮件发送领导审阅或打印
-                    </div>
-                  </button>
-                </div>
-
-                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
-                  <input
-                    type="checkbox"
-                    checked={useAiInpaint}
-                    onChange={(e) => setUseAiInpaint(e.target.checked)}
-                    className="accent-emerald-600"
-                  />
-                  <span>高级：抠字时启用 AI 重绘复杂照片纹理（耗时稍慢，常规纯色/渐变卡片无需勾选）</span>
-                </label>
-              </div>
-
-              {/* Recent Export History (Avoid Redundant Re-exports!) */}
-              {exportHistory.length > 0 && (
-                <div className="rounded-xl border border-slate-200 p-3.5">
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    历史导出文件（可直接二次下载，无需重跑）
-                  </div>
-                  <div className="max-h-36 space-y-1.5 overflow-y-auto scrollbar-thin">
-                    {exportHistory.slice(0, 6).map((item) => (
-                      <a
-                        key={item.filename}
-                        href={item.download_url}
-                        download={item.filename}
-                        className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-1.5 text-xs hover:border-indigo-200 hover:bg-indigo-50/40"
-                      >
-                        <span className="truncate font-semibold text-slate-800">{item.filename}</span>
-                        <span className="ml-2 shrink-0 text-[10px] text-slate-400">
-                          {formatBytes(item.size_bytes)} · 下载
-                        </span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Human-Friendly 3-Option Export & Delivery Modal (T1.1) */}
+      <ExportModal
+        open={exportDrawerOpen}
+        totalPages={project.pages.length}
+        exportableCount={exportableCount}
+        generatedCount={generatedCount}
+        reconstructReadyCount={reconstructReadyCount}
+        hasTextPages={hasTextPages}
+        pendingCount={pendingCount}
+        dirtyCount={dirtyCount}
+        totalQaIssues={totalQaIssues}
+        hasBrandKit={Boolean(project.brand_kit_id)}
+        useAiInpaint={useAiInpaint}
+        exportHistory={exportHistory}
+        onToggleAiInpaint={setUseAiInpaint}
+        onExport={(mode) => handleExport(mode)}
+        onClose={() => setExportDrawerOpen(false)}
+      />
 
       {/* Brand Kit Modal */}
       <BrandKitModal

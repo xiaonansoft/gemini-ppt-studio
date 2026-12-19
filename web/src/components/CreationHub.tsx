@@ -79,6 +79,123 @@ const DELIVERY_MODES = [
   },
 ];
 
+const STARTER_DEMOS = [
+  {
+    id: "demo-exec",
+    label: "高管汇报",
+    tag: "政企 / 经营",
+    desc: "封面 + 核心指标 + 对比表 + 路线图，适合季度经营与立项汇报。",
+    style: "政企汇报",
+    script: `---
+title: 2026 Q4 数字化降本增效汇报
+preset_style: 政企汇报
+main_color: "#1E3A8A"
+accent_color: "#0EA5E9"
+---
+
+## 【P1｜封面页】 2026 Q4 数字化降本增效汇报
+副标题：聚焦核心产线自动化与智能巡检闭环
+汇报人：运营管理部 · 2026年12月
+
+## 【P2｜核心成果】 三大指标全部达成年度目标
+- 巡检人力成本下降：38%（年度目标 30%）
+- 设备非计划停机时长：减少 42%
+- 隐患闭环平均耗时：从 6.5 小时压缩至 1.8 小时
+> 演讲备注：开场先抛结果，强调智能巡检与工单闭环联动带来的真实效益。
+
+## 【P3｜对比表】 改造前后关键维度对比
+| 维度 | 改造前 | 改造后 | 变化 |
+| --- | --- | --- | --- |
+| 日均巡检覆盖率 | 62% | 98% | +36% |
+| 异常响应速度 | 45 分钟 | 3 分钟 | 提速 15x |
+| 月均漏检事件 | 14 起 | 1 起 | -93% |
+
+## 【P4｜路线图】 2027 Q1 推广三阶段计划
+1. 1月：完成其余 2 条主产线传感器与摄像机并网
+2. 2月：上线多车间统一告警调度与值班大屏
+3. 3月：建立月度复盘机制并输出标准化运维手册
+
+## 【P5｜结尾页】 请领导审议下一阶段预算与协同事项
+感谢聆听 · 欢迎批评指正`,
+  },
+  {
+    id: "demo-proposal",
+    label: "方案提案",
+    tag: "客户 / 评审",
+    desc: "痛点拆解 + 总体架构 + 效益测算，适合方案投标与技术评审。",
+    style: "简洁商务",
+    script: `---
+title: 智慧园区能耗优化解决方案
+preset_style: 简洁商务
+main_color: "#0F766E"
+accent_color: "#0284C7"
+---
+
+## 【P1｜封面页】 智慧园区能耗优化解决方案
+副标题：数据驱动 · 策略寻优 · 12个月收回投资
+提案方：能源数字化团队
+
+## 【P2｜背景痛点】 园区用能管理面临三大瓶颈
+- 峰谷电价差扩大，但空调与照明仍采用固定时段启停
+- 子系统数据孤立，运维人员无法实时定位高耗能异常点
+- 缺少量化评估机制，节能改造难以兑现真实账单收益
+
+## 【P3｜对比表】 传统运维与智慧托管方案对比
+| 评估项 | 传统人工运维 | 智慧能耗托管 |
+| --- | --- | --- |
+| 调节策略 | 经验固定时段 | AI 负荷预测动态寻优 |
+| 异常发现 | 月末抄表事后发现 | 分钟级告警并推送工单 |
+| 预计综合节能率 | 3%-5% | 15%-22% |
+
+## 【P4｜实施路径】 四步交付保障平稳落地
+1. 第 1-2 周：现场勘测与电表/水表数据接入
+2. 第 3-4 周：能耗基线建模与异常规则配置
+3. 第 5-8 周：小范围试点运行与策略调优
+4. 第 9-12 周：全园区切换并移交运维看板
+
+## 【P5｜结尾页】 携手打造低碳高效的标杆智慧园区
+期待与您进一步深入交流`,
+  },
+  {
+    id: "demo-course",
+    label: "培训课件",
+    tag: "内训 / 教学",
+    desc: "概念拆解 + 操作步骤 + 随堂小结，适合方法论与业务培训。",
+    style: "教学课件",
+    script: `---
+title: 高效结构化汇报入门课
+preset_style: 教学课件
+main_color: "#4338CA"
+accent_color: "#F59E0B"
+---
+
+## 【P1｜封面页】 高效结构化汇报入门课
+副标题：3 个法则让领导 30 秒抓重点
+讲师：人才发展中心 · 45 分钟工作坊
+
+## 【P2｜核心理念】 什么是金字塔汇报结构
+- 结论先行：第一句话就回答“核心结论与诉求”
+- 以上统下：每一页观点都由 2-4 条事实或数据支撑
+- 归类分组：同层内容保持维度一致，避免逻辑交叉
+
+## 【P3｜对比表】 常见低效表达 vs 高效表达
+| 场景 | 低效写法 | 高效写法 |
+| --- | --- | --- |
+| 进度汇报 | 先讲一周做了哪些杂事 | 先讲是否按期、卡点与需要支持 |
+| 方案汇报 | 直接堆砌功能清单 | 先明确解决什么痛点与预期收益 |
+| 数据展示 | 只贴原始报表截图 | 标出同比/环比结论与异常原因 |
+
+## 【P4｜实操四步】 一页好 PPT 的检查清单
+1. 标题是否写成了一句完整结论？
+2. 是否删除了不影响决策的冗余修饰词？
+3. 关键数字是否用视觉强调并附带对比基准？
+4. 结尾是否明确了下一步动作与负责人？
+
+## 【P5｜结尾页】 随堂练习：改写你手头的一页周报
+记住：好汇报不是讲完所有事，而是推动正确的决策`,
+  },
+];
+
 const SCRIPT_PROMPT_TEMPLATE = `请把以下资料改写为 Gemini PPT Studio 确定性剧本 Markdown：
 ---
 title: 演示标题
@@ -326,6 +443,42 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
             <PlusSquare className="h-3.5 w-3.5" />
             空白新建
           </button>
+        </div>
+      </div>
+
+      {/* One-Click Starter Demo Scripts (T1.3) */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
+            <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+            <span>一键体验示范剧本</span>
+            <span className="font-normal text-slate-400">（点击立即填充并实时预览分镜，0 Token）</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {STARTER_DEMOS.map((demo) => (
+            <button
+              key={demo.id}
+              type="button"
+              onClick={() => {
+                setTab("doc");
+                setPresetStyle(demo.style);
+                setRawText(demo.script);
+                onNotify(`已载入「${demo.label}」示范剧本，可在下方实时预览后一键编译！`);
+              }}
+              className="group rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50/40"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-900 group-hover:text-indigo-800">
+                  {demo.label}
+                </span>
+                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500 ring-1 ring-slate-200">
+                  {demo.tag}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{demo.desc}</p>
+            </button>
+          ))}
         </div>
       </div>
 
