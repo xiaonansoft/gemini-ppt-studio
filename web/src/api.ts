@@ -7,6 +7,8 @@ import type {
   OCRTextItem,
   PageRole,
   Project,
+  PromptSkillDetail,
+  PromptSkillSummary,
   RenderMode,
   TemplateSlideSpec,
 } from "./types";
@@ -29,6 +31,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getMeta: () => request<MetaPayload>("/api/meta"),
+
+  listSkills: () => request<{ skills: PromptSkillSummary[] }>("/api/skills"),
+
+  getSkillDetail: (skillId: string) =>
+    request<PromptSkillDetail>(`/api/skills/${encodeURIComponent(skillId)}`),
 
   updateSettings: (payload: {
     provider?: "gemini" | "volcengine";
@@ -95,10 +102,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  createFromWord: (file: File, presetStyle: string) => {
+  createFromWord: (file: File, presetStyle: string, promptSkillId?: string) => {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("preset_style", presetStyle);
+    if (promptSkillId) {
+      fd.append("prompt_skill_id", promptSkillId);
+    }
     return request<Project>("/api/projects/from-word", {
       method: "POST",
       body: fd,

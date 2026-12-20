@@ -24,6 +24,7 @@ from ppt_engine.image_ops import extract_palette_local
 from ppt_engine.job_stream import JobEventBus
 from ppt_engine.models_v2 import SlideComment
 from ppt_engine.prompts import CURATED_PALETTES, PRESET_STYLES, build_global_blueprint, infer_slide_layer_plan
+from ppt_engine.skill_registry import get_prompt_skill, list_prompt_skill_summaries
 from ppt_engine.routes_v2 import create_v2_router
 from ppt_engine.schemas import ColorPalette, DeckOptions, OCRTextItem, PageRole, Project, RenderMode, SlideCard
 from ppt_engine.security import (
@@ -480,6 +481,7 @@ def create_app(
         return {
             "preset_styles": [{"name": k, "description": v} for k, v in PRESET_STYLES.items()],
             "curated_palettes": CURATED_PALETTES,
+            "prompt_skills": list_prompt_skill_summaries(),
             "page_roles": ["封面页", "目录页", "章节过渡页", "正文页", "结束页"],
             "model_options": {
                 "text": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
@@ -508,6 +510,17 @@ def create_app(
             },
             "settings": _snapshot_settings().masked_dict(),
         }
+
+    @app.get("/api/skills")
+    def list_skills() -> dict[str, Any]:
+        return {"skills": list_prompt_skill_summaries()}
+
+    @app.get("/api/skills/{skill_id}")
+    def read_skill_detail(skill_id: str) -> dict[str, Any]:
+        skill = get_prompt_skill(skill_id)
+        if skill is None:
+            raise HTTPException(status_code=404, detail=f"未找到提示词 Skill: {skill_id}")
+        return skill.to_detail_dict()
 
     @app.get("/api/settings")
     def read_settings() -> dict[str, Any]:
@@ -785,13 +798,14 @@ def create_app(
     async def create_from_word(
         file: UploadFile = File(...),
         preset_style: str = Form("简洁商务"),
+        prompt_skill_id: str = Form(""),
     ) -> dict[str, Any]:
         raw = await _read_upload_limited(file, MAX_DOC_UPLOAD_BYTES, "Word 文档")
         try:
             proj = get_engine().create_from_text_or_word(
                 docx_bytes=raw,
                 project_name=Path(file.filename or "Word文稿").stem,
-                options=DeckOptions(preset_style=preset_style),
+                options=DeckOptions(preset_style=preset_style, prompt_skill_id=prompt_skill_id.strip()),
             )
             return _serialize_project(proj, store)
         except ValueError as exc:

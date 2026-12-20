@@ -1,0 +1,17 @@
+{
+  "id": "guizang-swiss-editorial",
+  "order": 3,
+  "title": "瑞士网格 · 商业杂志精排",
+  "short_label": "瑞士杂志网格",
+  "badge": "高级审美",
+  "tagline": "归藏 / frontend-slides 同源瑞士国际主义排版 + 1px 极细线框 + 暖纸单色点缀",
+  "sources": ["op7418/guizang-ppt-skill", "zarazhangrui/frontend-slides"],
+  "recommended_for": ["行业研究", "品牌提案", "AI/产品深度分享", "设计审美向汇报"],
+  "preset_style": "瑞士杂志",
+  "default_pages": 10,
+  "palette": {
+    "main": "#18181B",
+    "secondary": "#FAF8F5",
+    "accent": "#EA580C"
+  }
+}

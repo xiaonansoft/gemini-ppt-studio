@@ -212,12 +212,24 @@ class PPTWorkflowEngine:
         style_gene: Optional[StyleGene] = None,
         project_id: Optional[str] = None,
     ) -> Project:
-        opts = options or DeckOptions()
+        opts = (options or DeckOptions()).model_copy(deep=True)
+        if opts.prompt_skill_id:
+            from .skill_registry import get_prompt_skill
+
+            active_skill = get_prompt_skill(opts.prompt_skill_id)
+            if active_skill is not None:
+                opts.prompt_skill_id = active_skill.id
+                if opts.preset_style in ("", "智能匹配"):
+                    opts.preset_style = active_skill.preset_style
+                if opts.use_smart_color:
+                    opts.use_smart_color = False
+                    opts.color_palette = active_skill.palette.model_copy(deep=True)
         prompt = build_outline_prompt(
             theme=theme,
             page_count=max(2, min(40, page_count)),
             requirements=requirements,
             language=opts.language,
+            skill_id=opts.prompt_skill_id,
         )
         resp = self.gemini.generate_structured(
             prompt,
@@ -292,6 +304,18 @@ class PPTWorkflowEngine:
 
         parsed_v2 = parse_structured_ppt_markdown_v2(raw_md)
         meta = dict(parsed_v2.meta)
+        raw_skill_id = meta.get("skill") or meta.get("prompt_skill") or opts.prompt_skill_id
+        if raw_skill_id:
+            from .skill_registry import get_prompt_skill
+
+            matched_skill = get_prompt_skill(raw_skill_id)
+            if matched_skill is not None:
+                opts.prompt_skill_id = matched_skill.id
+                if not meta.get("preset_style") and opts.preset_style in ("", "智能匹配"):
+                    opts.preset_style = matched_skill.preset_style
+                if not any(meta.get(k) for k in ("main_color", "secondary_color", "accent_color")) and opts.use_smart_color:
+                    opts.use_smart_color = False
+                    opts.color_palette = matched_skill.palette.model_copy(deep=True)
         if meta.get("preset_style"):
             opts.preset_style = meta["preset_style"]
         if meta.get("aspect_ratio") in ("16:9", "4:3", "1:1", "9:16", "3:4", "21:9"):
@@ -361,7 +385,7 @@ class PPTWorkflowEngine:
         chunks = chunk_text_lossless(effective_md, max_chars=6000)
         raw_slides = []
         for idx, chunk in enumerate(chunks):
-            prompt = build_text_split_prompt(chunk, idx, len(chunks))
+            prompt = build_text_split_prompt(chunk, idx, len(chunks), skill_id=opts.prompt_skill_id)
             resp = self.gemini.generate_structured(
                 prompt,
                 TextSplitResponseSchema,

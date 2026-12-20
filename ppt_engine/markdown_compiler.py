@@ -142,6 +142,8 @@ def parse_structured_ppt_markdown(raw_text: str) -> StructuredMarkdownDeck:
                 k = k.strip().lower()
                 v = v.strip().strip("\"'")
                 if k and v:
+                    if k == "prompt_skill":
+                        k = "skill"
                     deck.meta[k] = v
 
     kept_lines: list[str] = []

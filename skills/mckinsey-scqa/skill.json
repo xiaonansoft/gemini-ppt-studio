@@ -1,0 +1,17 @@
+{
+  "id": "mckinsey-scqa",
+  "order": 1,
+  "title": "麦肯锡金字塔 · 咨询汇报",
+  "short_label": "麦肯锡金字塔",
+  "badge": "高管决策",
+  "tagline": "SCQA 叙事 + MECE 拆解 + 结论先行标题（Action Title）+ 底部 Takeaway 锚点",
+  "sources": ["anthropics/skills (pptx)", "McKinsey Minto Pyramid & SCQA Prompt"],
+  "recommended_for": ["经营复盘", "战略规划", "董事局/高管汇报", "咨询诊断"],
+  "preset_style": "简洁商务",
+  "default_pages": 10,
+  "palette": {
+    "main": "#0F172A",
+    "secondary": "#F8FAFC",
+    "accent": "#2563EB"
+  }
+}

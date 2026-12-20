@@ -94,6 +94,7 @@ export interface DeckOptions {
   thinking_level: ThinkingLevel;
   use_google_search: boolean;
   preset_style: string;
+  prompt_skill_id?: string;
   custom_style_prompt: string;
   use_smart_color: boolean;
   color_palette: ColorPalette;
@@ -185,6 +186,29 @@ export interface CuratedPalette {
   desc: string;
 }
 
+export interface PromptSkillSummary {
+  id: string;
+  order: number;
+  title: string;
+  short_label: string;
+  badge: string;
+  tagline: string;
+  sources: string[];
+  recommended_for: string[];
+  preset_style: string;
+  default_pages: number;
+  palette: ColorPalette;
+  description: string;
+  outline_rules: string;
+  split_rules: string;
+  visual_rules: string;
+  external_script_prompt: string;
+}
+
+export interface PromptSkillDetail extends PromptSkillSummary {
+  raw_markdown: string;
+}
+
 export type AIProvider = "gemini" | "volcengine";
 
 export interface MaskedSettings {
@@ -212,6 +236,7 @@ export interface MaskedSettings {
 export interface MetaPayload {
   preset_styles: { name: string; description: string }[];
   curated_palettes: CuratedPalette[];
+  prompt_skills?: PromptSkillSummary[];
   page_roles: PageRole[];
   model_options: {
     text: string[];

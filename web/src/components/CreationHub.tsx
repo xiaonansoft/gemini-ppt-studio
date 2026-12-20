@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   ClipboardCopy,
   FileCode2,
@@ -17,8 +18,9 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { apiV2 } from "../api_v2";
-import type { MetaPayload, Project } from "../types";
+import type { MetaPayload, Project, PromptSkillSummary } from "../types";
 import type { MarkdownPreviewResult, ResolvedRenderMode } from "../types_v2";
+import { SkillInspectorModal } from "./SkillInspectorModal";
 
 interface Props {
   meta: MetaPayload;
@@ -83,14 +85,16 @@ const STARTER_DEMOS = [
   {
     id: "demo-exec",
     label: "高管汇报",
-    tag: "政企 / 经营",
+    tag: "政企 2.5D 蓝图",
+    skillId: "industrial-25d-blueprint",
     desc: "封面 + 核心指标 + 对比表 + 路线图，适合季度经营与立项汇报。",
     style: "政企汇报",
     script: `---
 title: 2026 Q4 数字化降本增效汇报
+skill: industrial-25d-blueprint
 preset_style: 政企汇报
 main_color: "#1E3A8A"
-accent_color: "#0EA5E9"
+accent_color: "#0284C7"
 ---
 
 ## 【P1｜封面页】 2026 Q4 数字化降本增效汇报
@@ -121,14 +125,17 @@ accent_color: "#0EA5E9"
   {
     id: "demo-proposal",
     label: "方案提案",
-    tag: "客户 / 评审",
-    desc: "痛点拆解 + 总体架构 + 效益测算，适合方案投标与技术评审。",
+    tag: "麦肯锡金字塔",
+    skillId: "mckinsey-scqa",
+    desc: "SCQA 痛点拆解 + 对比矩阵 + 效益测算，适合方案投标与技术评审。",
     style: "简洁商务",
     script: `---
 title: 智慧园区能耗优化解决方案
+skill: mckinsey-scqa
 preset_style: 简洁商务
-main_color: "#0F766E"
-accent_color: "#0284C7"
+main_color: "#0F172A"
+secondary_color: "#F8FAFC"
+accent_color: "#2563EB"
 ---
 
 ## 【P1｜封面页】 智慧园区能耗优化解决方案
@@ -159,14 +166,16 @@ accent_color: "#0284C7"
   {
     id: "demo-course",
     label: "培训课件",
-    tag: "内训 / 教学",
-    desc: "概念拆解 + 操作步骤 + 随堂小结，适合方法论与业务培训。",
+    tag: "费曼教学课件",
+    skillId: "feynman-story-course",
+    desc: "概念拆解 + 正反对照表 + 随堂清单，适合方法论与业务培训。",
     style: "教学课件",
     script: `---
 title: 高效结构化汇报入门课
+skill: feynman-story-course
 preset_style: 教学课件
-main_color: "#4338CA"
-accent_color: "#F59E0B"
+main_color: "#3730A3"
+accent_color: "#0D9488"
 ---
 
 ## 【P1｜封面页】 高效结构化汇报入门课
@@ -239,6 +248,12 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
   const [useSearch, setUseSearch] = useState(true);
   const [activeScenario, setActiveScenario] = useState<string>("proposal");
   const [deliveryMode, setDeliveryMode] = useState<"speech" | "reading">("speech");
+  const [activeSkillId, setActiveSkillId] = useState<string>("");
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+
+  const promptSkills: PromptSkillSummary[] = meta.prompt_skills || [];
+  const selectedSkill: PromptSkillSummary | null =
+    promptSkills.find((s) => s.id === activeSkillId) || null;
 
   // Doc / Script tab state (unified)
   const [rawText, setRawText] = useState("");
@@ -286,6 +301,16 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
     }
   };
 
+  const applyPromptSkill = (skill: PromptSkillSummary | null) => {
+    if (!skill) {
+      setActiveSkillId("");
+      return;
+    }
+    setActiveSkillId(skill.id);
+    setPresetStyle(skill.preset_style);
+    setPageCount(skill.default_pages);
+  };
+
   const handleOutline = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!theme.trim()) {
@@ -295,7 +320,11 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
     const modeSpec = DELIVERY_MODES.find((d) => d.id === deliveryMode)?.prompt || "";
     const mergedReq = [requirements.trim(), modeSpec].filter(Boolean).join("\n");
     setBusyMode("outline");
-    setBusyHint("Gemini 正在构思金字塔大纲、结论型标题与智能分层方案…");
+    setBusyHint(
+      selectedSkill
+        ? `正在按「${selectedSkill.short_label}」Skill 规范构思大纲与智能分层方案…`
+        : "Gemini 正在构思金字塔大纲、结论型标题与智能分层方案…"
+    );
     try {
       const proj = await api.createFromOutline({
         theme: theme.trim(),
@@ -303,10 +332,21 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
         requirements: mergedReq,
         options: {
           preset_style: presetStyle,
+          prompt_skill_id: activeSkillId,
           use_google_search: useSearch,
+          ...(selectedSkill
+            ? {
+                use_smart_color: false,
+                color_palette: selectedSkill.palette,
+              }
+            : {}),
         },
       });
-      onNotify(`已生成 ${proj.pages.length} 页结构化大纲（已自动启用最优智能分层路由）！`);
+      onNotify(
+        selectedSkill
+          ? `已按「${selectedSkill.short_label}」Skill 生成 ${proj.pages.length} 页结构化大纲！`
+          : `已生成 ${proj.pages.length} 页结构化大纲（已自动启用最优智能分层路由）！`
+      );
       onProjectCreated(proj);
     } catch (err: any) {
       onNotify(err.message || "大纲生成失败", true);
@@ -325,9 +365,19 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
     setBusyHint(isScriptMode ? "正在 1-to-1 编译结构化剧本并提取讲稿备注…" : "正在无损切片拆分长文档为成套页面…");
     try {
       const targetStyle = mdPreview?.meta?.preset_style || presetStyle;
+      const targetSkillId = mdPreview?.meta?.skill || activeSkillId;
       const proj = await api.createFromText({
         text: rawText,
-        options: { preset_style: targetStyle },
+        options: {
+          preset_style: targetStyle,
+          prompt_skill_id: targetSkillId,
+          ...(selectedSkill && !mdPreview?.meta?.main_color
+            ? {
+                use_smart_color: false,
+                color_palette: selectedSkill.palette,
+              }
+            : {}),
+        },
       });
       onNotify(
         isScriptMode
@@ -350,7 +400,7 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
     setBusyMode("word");
     setBusyHint(`正在解析「${f.name}」并无损拆分为 PPT 卡片…`);
     try {
-      const proj = await api.createFromWord(f, presetStyle);
+      const proj = await api.createFromWord(f, presetStyle, activeSkillId);
       onNotify(`Word 文档已转为 ${proj.pages.length} 页 PPT 卡片！`);
       onProjectCreated(proj);
     } catch (err: any) {
@@ -396,9 +446,15 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
   };
 
   const copyPromptTemplate = async () => {
+    const promptToCopy =
+      selectedSkill?.external_script_prompt || SCRIPT_PROMPT_TEMPLATE;
     try {
-      await navigator.clipboard.writeText(SCRIPT_PROMPT_TEMPLATE);
-      onNotify("已复制剧本规范 Prompt，粘贴给任意大模型即可产出零漂移剧本！");
+      await navigator.clipboard.writeText(promptToCopy);
+      onNotify(
+        selectedSkill
+          ? `已复制「${selectedSkill.short_label}」专属剧本 Prompt，粘贴给任意大模型即可产出零漂移剧本！`
+          : "已复制剧本规范 Prompt，粘贴给任意大模型即可产出零漂移剧本！"
+      );
     } catch {
       onNotify("复制失败，请手动复制", true);
     }
@@ -462,9 +518,10 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
               type="button"
               onClick={() => {
                 setTab("doc");
+                setActiveSkillId(demo.skillId);
                 setPresetStyle(demo.style);
                 setRawText(demo.script);
-                onNotify(`已载入「${demo.label}」示范剧本，可在下方实时预览后一键编译！`);
+                onNotify(`已载入「${demo.label}」示范剧本（绑定 ${demo.tag} Skill），可实时预览后一键编译！`);
               }}
               className="group rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50/40"
             >
@@ -481,6 +538,116 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
           ))}
         </div>
       </div>
+
+      {/* GitHub & X Curated PPT Prompt Skills Selector */}
+      {promptSkills.length > 0 && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
+              <BookOpen className="h-3.5 w-3.5 text-indigo-600" />
+              <span>大师提示词 Skill 库</span>
+              <span className="font-normal text-slate-400">
+                （沉淀 GitHub / X 顶尖 PPT 提示词流派，大纲、拆页与出图全链路注入）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectorOpen(true)}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-800"
+            >
+              浏览全部 SKILL.md
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => applyPromptSkill(null)}
+              className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                !activeSkillId
+                  ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+              }`}
+            >
+              自动智能（通用）
+            </button>
+            {promptSkills.map((sk) => {
+              const active = activeSkillId === sk.id;
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  onClick={() => applyPromptSkill(sk)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500/25"
+                      : "border-slate-200 bg-slate-50/70 text-slate-700 hover:border-indigo-300 hover:bg-white"
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ background: sk.palette.accent }}
+                  />
+                  <span>{sk.short_label}</span>
+                  {sk.badge && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                        active
+                          ? "bg-indigo-600 text-white"
+                          : "bg-white text-slate-500 ring-1 ring-slate-200"
+                      }`}
+                    >
+                      {sk.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedSkill && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/45 px-3.5 py-2.5 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="flex -space-x-1">
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-white"
+                      style={{ background: selectedSkill.palette.main }}
+                    />
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-white"
+                      style={{ background: selectedSkill.palette.secondary }}
+                    />
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-white"
+                      style={{ background: selectedSkill.palette.accent }}
+                    />
+                  </span>
+                  <span className="font-extrabold text-indigo-950">{selectedSkill.title}</span>
+                  <span className="text-[11px] text-indigo-800/80">· {selectedSkill.tagline}</span>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen(true)}
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  查看规则
+                </button>
+                <button
+                  type="button"
+                  onClick={copyPromptTemplate}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
+                >
+                  <ClipboardCopy className="h-3 w-3" />
+                  复制专属剧本 Prompt
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Unified 3-Tab Creation Card */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
@@ -668,7 +835,7 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
                   className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
                 >
                   <ClipboardCopy className="h-3.5 w-3.5" />
-                  复制剧本规范 Prompt
+                  {selectedSkill ? `复制「${selectedSkill.short_label}」剧本 Prompt` : "复制剧本规范 Prompt"}
                 </button>
               </div>
             </div>
@@ -817,6 +984,18 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
           </div>
         )}
       </div>
+
+      <SkillInspectorModal
+        open={inspectorOpen}
+        skill={selectedSkill}
+        allSkills={promptSkills}
+        onSelectSkill={(sk) => {
+          applyPromptSkill(sk);
+          onNotify(`已启用「${sk.title}」提示词 Skill！`);
+        }}
+        onNotify={onNotify}
+        onClose={() => setInspectorOpen(false)}
+      />
     </div>
   );
 };

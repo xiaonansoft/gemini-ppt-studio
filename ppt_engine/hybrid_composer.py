@@ -218,10 +218,19 @@ def generate_hybrid_layered_slide(
     Returns `(hybrid_spec_dict, preview_png_bytes)`.
     """
     palette = options.color_palette or ColorPalette()
+    effective_custom_prompt = custom_prompt
+    if options.prompt_skill_id:
+        from .skill_registry import get_prompt_skill
+
+        active_skill = get_prompt_skill(options.prompt_skill_id)
+        if active_skill and active_skill.visual_rules:
+            effective_custom_prompt = (
+                f"{custom_prompt.strip()}\n\n[专项 Skill 版式规范：{active_skill.title}]\n{active_skill.visual_rules}"
+            ).strip()
     layout_prompt = build_hybrid_layout_prompt(
         title=title,
         content=content,
-        custom_prompt=custom_prompt,
+        custom_prompt=effective_custom_prompt,
         deck_title=deck_title,
         palette=palette,
         transparent_hint=transparent_hint,

@@ -1,0 +1,17 @@
+{
+  "id": "apple-bento-keynote",
+  "order": 2,
+  "title": "苹果 Bento · 发布会路演",
+  "short_label": "苹果 Bento",
+  "badge": "路演爆款",
+  "tagline": "X 爆款不对称 Bento 便当盒卡片网格 + 超大核心数字锚点 + 少字高冲击力",
+  "sources": ["X Viral Apple Bento Keynote Prompt", "nyblnet/bento", "qiaomu-bento-ppt"],
+  "recommended_for": ["产品发布", "融资路演", "创赛答辩", "年度亮点展示"],
+  "preset_style": "苹果Bento",
+  "default_pages": 8,
+  "palette": {
+    "main": "#1D1D1F",
+    "secondary": "#F5F5F7",
+    "accent": "#0071E3"
+  }
+}

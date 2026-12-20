@@ -53,6 +53,7 @@ import { BrandKitModal } from "./BrandKitModal";
 import { ColorStudioModal } from "./ColorStudioModal";
 import { ExportModal } from "./ExportModal";
 import { ReviewShareModal } from "./ReviewShareModal";
+import { SkillInspectorModal } from "./SkillInspectorModal";
 import { SlideStudioModal } from "./SlideStudioModal";
 
 const RENDER_MODE_LABELS: Record<RenderMode, string> = {
@@ -115,6 +116,7 @@ export const DeckWorkspace: React.FC<Props> = ({
   const [trialPreviewDraft, setTrialPreviewDraft] = useState<TrialDraft | null>(null);
   const [trialComparePageId, setTrialComparePageId] = useState<string | null>(null);
   const [brandKitOpen, setBrandKitOpen] = useState(false);
+  const [skillInspectorOpen, setSkillInspectorOpen] = useState(false);
   const [studioPageId, setStudioPageId] = useState<string | null>(null);
   const [studioSeedInstruction, setStudioSeedInstruction] = useState<string>("");
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -685,6 +687,9 @@ export const DeckWorkspace: React.FC<Props> = ({
 
   const studioSlideIndex = studioPageId ? project.pages.findIndex((p) => p.id === studioPageId) : -1;
   const studioSlide = studioSlideIndex >= 0 ? project.pages[studioSlideIndex] : null;
+  const promptSkills = meta.prompt_skills || [];
+  const activeProjectSkill =
+    promptSkills.find((s) => s.id === (candidateTrialOptions().prompt_skill_id || "")) || null;
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 px-5 py-5">
@@ -712,6 +717,18 @@ export const DeckWorkspace: React.FC<Props> = ({
               <span>共 {project.pages.length} 页</span>
               <span>·</span>
               <span className="font-bold text-emerald-700">已成图 {generatedCount}/{project.pages.length}</span>
+              {activeProjectSkill && (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setSkillInspectorOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200/70 hover:bg-indigo-100"
+                  >
+                    Skill: {activeProjectSkill.short_label}
+                  </button>
+                </>
+              )}
               {dirtyCount > 0 && (
                 <button
                   type="button"
@@ -1307,6 +1324,47 @@ export const DeckWorkspace: React.FC<Props> = ({
 
               {/* 2. Style & Color */}
               <div className="space-y-3">
+                {promptSkills.length > 0 && (
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="font-bold text-slate-700">大师提示词 Skill</label>
+                      <button
+                        type="button"
+                        onClick={() => setSkillInspectorOpen(true)}
+                        className="text-[11px] font-bold text-indigo-600 hover:underline"
+                      >
+                        查看 SKILL.md
+                      </button>
+                    </div>
+                    <select
+                      value={candidateTrialOptions().prompt_skill_id || ""}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const sk = promptSkills.find((x) => x.id === nextId);
+                        if (sk) {
+                          setTrialDraftOptions((prev) => ({
+                            ...prev,
+                            prompt_skill_id: sk.id,
+                            preset_style: sk.preset_style,
+                          }));
+                          setTrialColorPalette(sk.palette);
+                          setTrialUseSmartColor(false);
+                        } else {
+                          setTrialDraftOptions((prev) => ({ ...prev, prompt_skill_id: "" }));
+                        }
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                    >
+                      <option value="">自动智能（不限定专项 Skill）</option>
+                      {promptSkills.map((sk) => (
+                        <option key={sk.id} value={sk.id}>
+                          {sk.title}（{sk.badge}）
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="mb-1 block font-bold text-slate-700">视觉预设风格</label>
                   <select
@@ -1730,6 +1788,25 @@ export const DeckWorkspace: React.FC<Props> = ({
         onToggleAiInpaint={setUseAiInpaint}
         onExport={(mode) => handleExport(mode)}
         onClose={() => setExportDrawerOpen(false)}
+      />
+
+      {/* Prompt Skill Inspector Modal */}
+      <SkillInspectorModal
+        open={skillInspectorOpen}
+        skill={activeProjectSkill || promptSkills[0] || null}
+        allSkills={promptSkills}
+        onSelectSkill={(sk) => {
+          setTrialDraftOptions((prev) => ({
+            ...prev,
+            prompt_skill_id: sk.id,
+            preset_style: sk.preset_style,
+          }));
+          setTrialColorPalette(sk.palette);
+          setTrialUseSmartColor(false);
+          onNotify(`已切入「${sk.short_label}」试跑配置，可在右侧抽屉试跑或直接保存外观！`);
+        }}
+        onNotify={onNotify}
+        onClose={() => setSkillInspectorOpen(false)}
       />
 
       {/* Brand Kit Modal */}

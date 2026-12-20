@@ -1,0 +1,17 @@
+{
+  "id": "feynman-story-course",
+  "order": 6,
+  "title": "费曼图解 · 沉浸式培训课件",
+  "short_label": "费曼教学课件",
+  "badge": "培训授课",
+  "tagline": "Nano Banana 双师课堂流派 · 直觉提问 Hook + 正反误区对照 + 口播互动讲稿",
+  "sources": ["Nano Banana / Metaso Courseware Prompts", "X Visual Learning Deck Prompts"],
+  "recommended_for": ["企业内训", "公开课/工作坊", "读书/论文导读", "新员工赋能"],
+  "preset_style": "教学课件",
+  "default_pages": 10,
+  "palette": {
+    "main": "#3730A3",
+    "secondary": "#FFFFFF",
+    "accent": "#0D9488"
+  }
+}

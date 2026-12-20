@@ -118,6 +118,7 @@ class DeckOptions(BaseModel):
     thinking_level: ThinkingLevel = "medium"
     use_google_search: bool = True
     preset_style: str = "智能匹配"
+    prompt_skill_id: str = ""
     custom_style_prompt: str = ""
     use_smart_color: bool = True
     color_palette: ColorPalette = Field(default_factory=ColorPalette)

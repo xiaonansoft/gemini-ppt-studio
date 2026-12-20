@@ -1,0 +1,17 @@
+{
+  "id": "industrial-25d-blueprint",
+  "order": 5,
+  "title": "政企立项 · 2.5D 原生分层蓝图",
+  "short_label": "政企 2.5D 蓝图",
+  "badge": "工程立项",
+  "tagline": "明暗三明治节奏 + 原生预算/验收表 + Nano Banana 透明 RGBA 2.5D 等轴测架构图",
+  "sources": ["hugohe3/ppt-master", "X Nano Banana 2.5D Layered Blueprint", "ppt-studio"],
+  "recommended_for": ["工程/数字化立项", "政企解决方案", "智能制造/巡检架构", "招投标技术标"],
+  "preset_style": "政企汇报",
+  "default_pages": 12,
+  "palette": {
+    "main": "#1E3A8A",
+    "secondary": "#FFFFFF",
+    "accent": "#0284C7"
+  }
+}

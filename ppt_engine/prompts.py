@@ -62,6 +62,14 @@ PRESET_STYLES: dict[str, str] = {
         "创新创业大赛路演PPT风格，主标题具冲击力，搭配高质量实景摄影与精致数据卡片，"
         "视觉层次突出、重点一目了然"
     ),
+    "苹果Bento": (
+        "Apple Keynote 发布会级 Bento Grid 便当盒模块化圆角卡片布局，1张大尺寸主论点/核心指标 Hero 卡片搭配2至4张紧凑微洞察卡片，"
+        "浅银白纯净画布、超大数字视觉锚点、极简留白与单一高能量强调色，零多余装饰"
+    ),
+    "瑞士杂志": (
+        "瑞士国际主义平面设计（Swiss International Grid）与高端商业杂志精排风格，非对称多栏坐标网格、"
+        "1px 极细结构分割线、粗黑标题与克制正文的强字重对比、暖纸底色配单一高饱和焦点色"
+    ),
 }
 
 CURATED_PALETTES: list[dict] = [
@@ -76,6 +84,8 @@ CURATED_PALETTES: list[dict] = [
     {"id": "luxury_black", "name": "黑金奢华", "colors": {"main": "#D4AF37", "secondary": "#141416", "accent": "#F5F5F4"}, "desc": "高端发布与品牌提案"},
     {"id": "warm_editorial", "name": "暖纸陶土", "colors": {"main": "#9A3412", "secondary": "#FAF7F2", "accent": "#0F766E"}, "desc": "人文、设计、艺术叙事"},
     {"id": "academic_indigo", "name": "学术靛青", "colors": {"main": "#1E40AF", "secondary": "#FFFFFF", "accent": "#0D9488"}, "desc": "科研答辩、论文汇报"},
+    {"id": "apple_bento", "name": "苹果银蓝 Bento", "colors": {"main": "#1D1D1F", "secondary": "#F5F5F7", "accent": "#0071E3"}, "desc": "发布会 Keynote 模块网格"},
+    {"id": "swiss_orange", "name": "瑞士暖纸国际橙", "colors": {"main": "#18181B", "secondary": "#FAF8F5", "accent": "#EA580C"}, "desc": "瑞士网格与商业杂志精排"},
 ]
 
 GENERIC_ICON_PATTERN = re.compile(
@@ -243,8 +253,17 @@ def infer_slide_layer_plan(
     )
 
 
-def build_outline_prompt(theme: str, page_count: int, requirements: str = "", language: str = "zh") -> str:
+def build_outline_prompt(
+    theme: str,
+    page_count: int,
+    requirements: str = "",
+    language: str = "zh",
+    skill_id: str = "",
+) -> str:
+    from .skill_registry import get_prompt_skill
+
     lang_label = "中文" if language == "zh" else "English"
+    skill = get_prompt_skill(skill_id)
     req_block = ""
     if requirements.strip():
         req_block = f"""
@@ -252,8 +271,19 @@ def build_outline_prompt(theme: str, page_count: int, requirements: str = "", la
 {requirements.strip()}
 如果上述内容提供了明确大纲或章节结构，请严格按用户大纲组织页面，不要用通用套话替代。
 """
+    skill_block = ""
+    if skill is not None:
+        skill_block = f"""
+【已启用专项大师提示词 Skill：{skill.title}（{skill.id}）— 最高优先级创作准则】
+核心定位：{skill.tagline}
+[叙事与大纲规范]
+{skill.outline_rules}
+
+[视觉与版式节奏护栏]
+{skill.visual_rules}
+"""
     return f"""你是一位顶级管理咨询与「主动分层可编辑 PPT」总架构师。请围绕主题「{theme.strip()}」构思一套逻辑严密、内容充实的 PPT 大纲、逐页内容与**主动分层出片方案**（使用 {lang_label} 输出）。
-{req_block}
+{req_block}{skill_block}
 【核心要求】
 1. 严格页数：生成恰好 {page_count} 页（slides 数组长度必须为 {page_count}），并为每页标注准确的 `page_role`（封面页 / 目录页 / 章节过渡页 / 正文页 / 结束页）。
 2. 完整叙事：包含封面页、目录页、章节过渡页（如有多个核心章节）、核心内容展开页、数据/案例支撑页、总结与行动建议页、结束致谢页。
@@ -261,9 +291,9 @@ def build_outline_prompt(theme: str, page_count: int, requirements: str = "", la
    - **封面页**：`title` 聚焦核心主题，`content` 仅包含副标题与汇报人/团队/日期等简短辅助信息。
    - **目录页**：`content` 仅列出章节标题列表，每行一个章节，**不加任何序号前缀**（不要写 01/1./一、），不写展开描述；建议 4 或 6 个章节。
    - **章节过渡页**：`title` 含清晰章节序号与章节名，`content` 简短精炼（30 字以内引导语）。
-   - **正文页**：采用结论先行标题（Action Title），每页内容详实（结构化 Markdown 表格或要点卡片），包含核心论点、量化数据或对比维度。
+   - **正文页**：采用结论先行论断标题（Action / Claim Title，直接写出核心判断，**严禁**只写“市场概况/产品优势”等空洞名词，**严禁**末尾带句号或省略号 `...`）；每页一核心论点并配结构化证据（Markdown 对比表、Bento 模块卡片或流程节点），严禁凭空编造未提供的财务/统计数字。
    - **结束页**：清晰的请批/行动建议或简洁有力的致谢文案。
-4. **`custom_prompt` 字段**：撰写具体的「版式分区与图示构图建议」，**严禁提及具体颜色词**。
+4. **`custom_prompt` 字段（版式防雷同铁律）**：撰写具体的「版式分区与图示构图建议」，相邻两页必须在版式结构上形成节奏变化（严禁连续两页套用相同的三张等宽并列卡片），且**严禁提及具体颜色词**。
 5. **【主动分层架构规划（极其重要）】**——为每一页智能判定最佳 `recommended_mode` 与图层拆解：
    - **`vector_svg`（100% 原生 PPT 矢量形状模式，占常规信息页大多数）**：适用于目录页、章节过渡页、痛点对比表、量化验收表、多维卡片矩阵、时间轴里程碑、结束页。此类页面直接编译为 100% PPT 原生圆角矩形/徽章/线条/文本框，零位图、零擦字残影！
    - **`hybrid_layered`（原生 PPT 表格/卡片骨架 + 独立透明 RGBA 插画层模式）**：适用于**既有结构化表格/要点卡片，又需要高表现力 2.5D 等轴测立体架构图、设备/厂区剖面图、3D 核心概念主视觉**的复合正文页！此时必须同步填写 `illustration_placement`（`left`|`right`|`top`）和英文 `transparent_asset_prompt`（描述孤立在纯透明背景上的无字无外框 2.5D/3D 插画主体）。
@@ -278,15 +308,25 @@ def build_outline_prompt(theme: str, page_count: int, requirements: str = "", la
 # ---------------------------------------------------------------------------
 
 
-def build_text_split_prompt(chunk_text: str, chunk_index: int, total_chunks: int) -> str:
+def build_text_split_prompt(chunk_text: str, chunk_index: int, total_chunks: int, skill_id: str = "") -> str:
+    from .skill_registry import get_prompt_skill
+
+    skill = get_prompt_skill(skill_id)
     chunk_hint = (
         f"本次仅处理原文的第 {chunk_index + 1}/{total_chunks} 个连续片段。只能输出本片段中的有效上屏页面；"
         "不得补写、遗漏或重复其他片段的文字。除非本片段原文明确包含封面或目录标记，否则不得自行创建封面或目录。\n"
         if total_chunks > 1
         else ""
     )
+    skill_hint = ""
+    if skill is not None:
+        skill_hint = (
+            f"\n【已启用专项提示词 Skill：{skill.title}】\n"
+            f"{skill.split_rules}\n"
+            f"版式建议须契合该 Skill 视觉规范（但 suggestions 字段内仍严禁写具体颜色词）：\n{skill.visual_rules}\n"
+        )
     return f"""你是一个专业的 PPT 内容物理分割、上屏净化与「主动分层视觉架构」专家。请将下面的长文本或 Markdown 按 PPT 页面拆分为结构化 JSON。
-{chunk_hint}
+{chunk_hint}{skill_hint}
 【核心规则】
 0. 保留结构化语法：`content` 中完整保留要点层级、加粗与 Markdown 表格语法（表格行列与数值单位一字不丢，同一张表尽量保持在同一页）。
 1. **显式页标优先 & 忠实保留业务原文**：
@@ -377,6 +417,9 @@ DO NOT describe the reference's specific text content or photos."""
 
 
 def build_global_blueprint(first_slide_title: str, options: DeckOptions, style_gene: Optional[StyleGene] = None) -> str:
+    from .skill_registry import get_prompt_skill
+
+    skill = get_prompt_skill(options.prompt_skill_id)
     preset_desc = PRESET_STYLES.get(options.preset_style, "")
     style_text = (
         options.custom_style_prompt.strip()
@@ -397,10 +440,15 @@ def build_global_blueprint(first_slide_title: str, options: DeckOptions, style_g
         parts.append(f"【演示主题】{first_slide_title.strip()}")
     parts.append(f"1. 视觉基调：整体采用「{options.preset_style}」视觉体系，{style_text}。")
     parts.append(f"2. 配色与材质：{color_text}；表面质感细腻干净，禁止杂乱底纹与高饱和彩虹混搭。")
-    parts.append("3. 内容与排版：多层级模块化栅格布局，主标题醒目聚焦，正文要点卡片对齐规整，核心数据图表化呈现。")
+    parts.append(
+        "3. 内容与反AI味排版护栏：多层级模块化栅格布局，主标题醒目聚焦（标题下方禁画突兀彩色短横线、末尾不带句号），"
+        "正文要点与卡片描述一律左对齐（保证相当于 >=14pt 清晰可读性），禁止悬浮霓虹球或凑数剪贴画，核心数据图表化呈现。"
+    )
     parts.append("4. 渲染规范：全套页面保持一致的字体层级、图标语言、圆角与阴影规范，高清锐利渲染，文字精准无乱码。")
+    if skill is not None and skill.visual_rules:
+        parts.append(f"5. 专项大师 Skill 视觉规范（{skill.title}）：\n{skill.visual_rules}")
     if style_gene and style_gene.visual_dna:
-        parts.append(f"5. 参考视觉基因（Visual DNA）：\n{style_gene.visual_dna}")
+        parts.append(f"6. 参考视觉基因（Visual DNA）：\n{style_gene.visual_dna}")
     return "\n".join(parts)
 
 
@@ -568,6 +616,21 @@ def build_slide_generation_prompt(
 
     if options.preset_style in PRESET_STYLES and PRESET_STYLES[options.preset_style]:
         sections.append(f"[PRESET STYLE: {options.preset_style}]\n{PRESET_STYLES[options.preset_style]}")
+
+    if options.prompt_skill_id:
+        from .skill_registry import get_prompt_skill
+
+        active_skill = get_prompt_skill(options.prompt_skill_id)
+        if active_skill and active_skill.visual_rules:
+            sections.append(
+                f"[ACTIVE PROMPT SKILL GUARDRAILS: {active_skill.title}]\n{active_skill.visual_rules}"
+            )
+
+    sections.append(
+        "[ANTI-SLOP TYPOGRAPHY & LAYOUT DISCIPLINE]\n"
+        "- 正文与卡片文字保持清晰大字号（等效 >=14pt）且严格左对齐；除封面主标题与独立大数字外禁止正文居中堆叠。\n"
+        "- 禁止在标题下方添加廉价彩色短横线，禁止悬浮发光圆球、伪毛玻璃乱叠与无关装饰剪贴画。"
+    )
 
     sections.append(f"【本页必须呈现的页面内容】\n标题：{title.strip()}\n正文：\n{content.strip()}")
     sections.append(

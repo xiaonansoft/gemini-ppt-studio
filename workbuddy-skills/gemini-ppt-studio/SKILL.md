@@ -45,7 +45,8 @@ allowed-tools: Read, Write, Edit, Bash
 
 ### 阶段 1：读取参考规范与需求对齐
 1. 按需查阅本技能目录下的详细规范与模板：
-   - 版式词库、12 种预设风格与 11 套精选色板：`references/md-spec-and-layout-patterns.md`
+   - 版式词库、预设风格与精选色板：`references/md-spec-and-layout-patterns.md`
+   - GitHub & X 6 大大师提示词流派（支持 Frontmatter `skill: <id>` 一键激活）：`references/github-x-prompt-skills.md`
    - 标准空白骨架模板：`assets/ppt-prompt-template.md`
 2. 明确目标页数（如未指定：常规立项/工作汇报默认 `10～15` 页；高管摘要 `6～8` 页）、汇报视角（甲方内部立项 vs 乙方方案汇报）及视觉基调。
 

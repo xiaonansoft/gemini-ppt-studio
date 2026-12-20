@@ -1,0 +1,17 @@
+{
+  "id": "qiaomu-anti-slop",
+  "order": 4,
+  "title": "乔木论断体 · 去 AI 味实战",
+  "short_label": "乔木反AI论断",
+  "badge": "零套话",
+  "tagline": "向阳乔木 ppt-anti-slop 门禁 + Claim Title 短论断 + 语义驱动版式防雷同",
+  "sources": ["qiaomu-ppt (ppt-anti-slop.md)", "siril9/presentation-skill"],
+  "recommended_for": ["产品评审", "项目周报/复盘", "技术方案对比", "实战业务汇报"],
+  "preset_style": "信息图表",
+  "default_pages": 10,
+  "palette": {
+    "main": "#334155",
+    "secondary": "#FFFFFF",
+    "accent": "#2563EB"
+  }
+}
