@@ -11,6 +11,7 @@ import type {
   PromptSkillDetail,
   PromptSkillSummary,
   RenderMode,
+  SolutionBriefPayload,
   TemplateSlideSpec,
 } from "./types";
 
@@ -91,6 +92,42 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+
+  analyzeSolutionBrief: (payload: {
+    theme: string;
+    requirements: string;
+    files: File[];
+  }) => {
+    const fd = new FormData();
+    fd.append("theme", payload.theme);
+    fd.append("requirements", payload.requirements);
+    payload.files.forEach((f) => fd.append("files", f));
+    return request<SolutionBriefPayload>("/api/projects/solution-brief", {
+      method: "POST",
+      body: fd,
+    });
+  },
+
+  createFromSolutionBrief: (payload: {
+    theme: string;
+    page_count: number;
+    requirements: string;
+    answers: Record<string, string>;
+    options?: Partial<DeckOptions>;
+    files: File[];
+  }) => {
+    const fd = new FormData();
+    fd.append("theme", payload.theme);
+    fd.append("page_count", String(payload.page_count));
+    fd.append("requirements", payload.requirements);
+    fd.append("answers_json", JSON.stringify(payload.answers));
+    fd.append("options_json", JSON.stringify(payload.options || {}));
+    payload.files.forEach((f) => fd.append("files", f));
+    return request<Project>("/api/projects/from-brief", {
+      method: "POST",
+      body: fd,
+    });
+  },
 
   createFromText: (payload: {
     text: string;

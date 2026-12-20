@@ -380,3 +380,21 @@ export interface DeckConsistencyReport {
     tracked_numbers: TrackedNumberItem[];
   };
 }
+
+export interface SolutionBriefQuestion {
+  id: "stance" | "structure_focus" | "locked_anchors";
+  label: string;
+  options?: string[];
+  placeholder?: string;
+  default_value: string;
+}
+
+export interface SolutionBriefPayload {
+  inferred_theme: string;
+  doc_summaries: { filename: string; kind: string; char_count: number }[];
+  total_doc_chars: number;
+  image_count: number;
+  image_names: string[];
+  extracted_numbers: string[];
+  questions: SolutionBriefQuestion[];
+}

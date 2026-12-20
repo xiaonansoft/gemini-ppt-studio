@@ -12,15 +12,19 @@ import {
   ImagePlus,
   Loader2,
   Mic,
+  Paperclip,
   PlusSquare,
+  SlidersHorizontal,
   Sparkles,
   Wand2,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { apiV2 } from "../api_v2";
-import type { MetaPayload, Project, PromptSkillSummary } from "../types";
+import type { MetaPayload, Project, PromptSkillSummary, SolutionBriefPayload } from "../types";
 import type { MarkdownPreviewResult, ResolvedRenderMode } from "../types_v2";
 import { SkillInspectorModal } from "./SkillInspectorModal";
+import { SolutionBriefCard } from "./SolutionBriefCard";
 
 interface Props {
   meta: MetaPayload;
@@ -258,6 +262,11 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
   const [deliveryMode, setDeliveryMode] = useState<"speech" | "reading">("speech");
   const [activeSkillId, setActiveSkillId] = useState<string>("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [basketFiles, setBasketFiles] = useState<File[]>([]);
+  const [briefPayload, setBriefPayload] = useState<SolutionBriefPayload | null>(null);
+  const [briefAnswers, setBriefAnswers] = useState<Record<string, string>>({});
+
+  const basketInputRef = useRef<HTMLInputElement>(null);
 
   const promptSkills: PromptSkillSummary[] = meta.prompt_skills || [];
   const selectedSkill: PromptSkillSummary | null =
@@ -319,41 +328,87 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
     setPageCount(skill.default_pages);
   };
 
+  const handleOpenBriefing = async () => {
+    if (!theme.trim() && basketFiles.length === 0 && !requirements.trim()) {
+      onNotify("请先输入方案主题，或添加至少 1 份参考文档", true);
+      return;
+    }
+    setBusyMode("brief");
+    setBusyHint("正在提取多源资料关键指标并生成 3 问对齐卡…");
+    try {
+      const res = await api.analyzeSolutionBrief({
+        theme: theme.trim(),
+        requirements: requirements.trim(),
+        files: basketFiles,
+      });
+      if (!theme.trim() && res.inferred_theme) {
+        setTheme(res.inferred_theme);
+      }
+      const nextAns: Record<string, string> = {};
+      for (const q of res.questions) {
+        nextAns[q.id] = briefAnswers[q.id] ?? q.default_value;
+      }
+      setBriefAnswers(nextAns);
+      setBriefPayload(res);
+    } catch (err: any) {
+      onNotify(err.message || "资料解析失败", true);
+    } finally {
+      setBusyMode(null);
+      setBusyHint("");
+    }
+  };
+
   const handleOutline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!theme.trim()) {
-      onNotify("请输入演示主题", true);
+    if (!theme.trim() && basketFiles.length === 0) {
+      onNotify("请输入演示主题或添加参考文档", true);
       return;
     }
     const modeSpec = DELIVERY_MODES.find((d) => d.id === deliveryMode)?.prompt || "";
     const mergedReq = [requirements.trim(), modeSpec].filter(Boolean).join("\n");
+    const targetOpts = {
+      preset_style: presetStyle,
+      prompt_skill_id: activeSkillId,
+      use_google_search: useSearch,
+      ...(selectedSkill
+        ? {
+            use_smart_color: false,
+            color_palette: selectedSkill.palette,
+          }
+        : {}),
+    };
+
     setBusyMode("outline");
     setBusyHint(
-      selectedSkill
-        ? `正在按「${selectedSkill.short_label}」Skill 规范构思大纲与智能分层方案…`
-        : "Gemini 正在构思金字塔大纲、结论型标题与智能分层方案…"
+      basketFiles.length > 0 || briefPayload
+        ? "正在融合多源资料、3 问锁定口径与大师 Skill 构思全套方案并自动挂载配图…"
+        : selectedSkill
+          ? `正在按「${selectedSkill.short_label}」Skill 规范构思大纲与智能分层方案…`
+          : "Gemini 正在构思金字塔大纲、结论型标题与智能分层方案…"
     );
     try {
-      const proj = await api.createFromOutline({
-        theme: theme.trim(),
-        page_count: pageCount,
-        requirements: mergedReq,
-        options: {
-          preset_style: presetStyle,
-          prompt_skill_id: activeSkillId,
-          use_google_search: useSearch,
-          ...(selectedSkill
-            ? {
-                use_smart_color: false,
-                color_palette: selectedSkill.palette,
-              }
-            : {}),
-        },
-      });
+      const proj =
+        basketFiles.length > 0 || briefPayload
+          ? await api.createFromSolutionBrief({
+              theme: theme.trim(),
+              page_count: pageCount,
+              requirements: mergedReq,
+              answers: briefPayload ? briefAnswers : {},
+              options: targetOpts,
+              files: basketFiles,
+            })
+          : await api.createFromOutline({
+              theme: theme.trim(),
+              page_count: pageCount,
+              requirements: mergedReq,
+              options: targetOpts,
+            });
       onNotify(
-        selectedSkill
-          ? `已按「${selectedSkill.short_label}」Skill 生成 ${proj.pages.length} 页结构化大纲！`
-          : `已生成 ${proj.pages.length} 页结构化大纲（已自动启用最优智能分层路由）！`
+        basketFiles.length > 0
+          ? `已融合 ${basketFiles.length} 份资料生成 ${proj.pages.length} 页方案（真实截图已自动挂载）！`
+          : selectedSkill
+            ? `已按「${selectedSkill.short_label}」Skill 生成 ${proj.pages.length} 页结构化大纲！`
+            : `已生成 ${proj.pages.length} 页结构化大纲（已自动启用最优智能分层路由）！`
       );
       onProjectCreated(proj);
     } catch (err: any) {
@@ -771,6 +826,85 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
               />
             </div>
 
+            {/* Multi-Source Context & Screenshot Basket (Priority 3) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs">
+                  <span className="font-bold text-slate-800">多源资料与真实截图篮（可选）</span>
+                  <span className="ml-1.5 text-[11px] text-slate-500">
+                    支持混合添加需求文档 (.docx/.pdf/.md/.csv) 与真实系统截图 (.png/.jpg，自动直嵌展示页)
+                  </span>
+                </div>
+                <div>
+                  <input
+                    ref={basketInputRef}
+                    type="file"
+                    multiple
+                    accept=".docx,.pdf,.md,.markdown,.txt,.csv,image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const incoming = Array.from(e.target.files || []);
+                      e.target.value = "";
+                      if (!incoming.length) return;
+                      setBasketFiles((prev) => [...prev, ...incoming].slice(0, 12));
+                      setBriefPayload(null);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => basketInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                  >
+                    <Paperclip className="h-3.5 w-3.5 text-indigo-600" />
+                    添加参考文档 / 截图 ({basketFiles.length}/12)
+                  </button>
+                </div>
+              </div>
+
+              {basketFiles.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {basketFiles.map((f, fi) => {
+                    const isImg = /\.(png|jpe?g|webp|gif)$/i.test(f.name) || f.type.startsWith("image/");
+                    return (
+                      <span
+                        key={`${f.name}-${fi}`}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                          isImg
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            : "border-indigo-200 bg-white text-slate-700"
+                        }`}
+                      >
+                        <span>{isImg ? "🖼" : "📄"}</span>
+                        <span className="max-w-[180px] truncate">{f.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBasketFiles((prev) => prev.filter((_, i) => i !== fi));
+                            setBriefPayload(null);
+                          }}
+                          className="ml-0.5 text-slate-400 hover:text-red-600"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Inline 10-Second 3-Question Solution Briefing Card */}
+            {briefPayload && (
+              <SolutionBriefCard
+                brief={briefPayload}
+                answers={briefAnswers}
+                onChangeAnswer={(qid, val) =>
+                  setBriefAnswers((prev) => ({ ...prev, [qid]: val }))
+                }
+                onClose={() => setBriefPayload(null)}
+              />
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
               <div className="flex flex-wrap items-center gap-3">
                 <select
@@ -797,18 +931,40 @@ export const CreationHub: React.FC<Props> = ({ meta, onProjectCreated, onNotify 
                 </label>
               </div>
 
-              <button
-                type="submit"
-                disabled={busyMode !== null}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {busyMode === "outline" ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
+              <div className="flex flex-wrap items-center gap-2">
+                {!briefPayload && (
+                  <button
+                    type="button"
+                    disabled={busyMode !== null}
+                    onClick={handleOpenBriefing}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    {busyMode === "brief" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                    )}
+                    10秒方案 3 问对齐
+                  </button>
                 )}
-                {busyMode === "outline" ? "构思大纲中…" : "生成可视大纲"}
-              </button>
+
+                <button
+                  type="submit"
+                  disabled={busyMode !== null}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {busyMode === "outline" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  {busyMode === "outline"
+                    ? "构思方案中…"
+                    : briefPayload
+                      ? "确认对齐并生成方案"
+                      : "直接生成方案大纲"}
+                </button>
+              </div>
             </div>
           </form>
         )}

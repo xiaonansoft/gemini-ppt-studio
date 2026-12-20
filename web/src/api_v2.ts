@@ -107,6 +107,23 @@ export const apiV2 = {
     });
   },
 
+  uploadBrandKitMasterPptx: (kitId: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return reqJson<BrandKit & { detected_theme?: Record<string, string> }>(
+      `/api/brand-kits/${kitId}/master-pptx`,
+      {
+        method: "POST",
+        body: fd,
+      }
+    );
+  },
+
+  removeBrandKitMasterPptx: (kitId: string) =>
+    reqJson<BrandKit>(`/api/brand-kits/${kitId}/master-pptx`, {
+      method: "DELETE",
+    }),
+
   deleteBrandKit: (kitId: string) =>
     reqJson<{ ok: boolean }>(`/api/brand-kits/${kitId}`, { method: "DELETE" }),
 

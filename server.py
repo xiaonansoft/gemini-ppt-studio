@@ -791,6 +791,78 @@ def create_app(
         except GeminiClientError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @app.post("/api/projects/solution-brief")
+    async def analyze_solution_brief(
+        theme: str = Form(""),
+        requirements: str = Form(""),
+        files: list[UploadFile] = File(default=[]),
+    ) -> dict[str, Any]:
+        from ppt_engine.solution_briefing import build_briefing_questions, ingest_context_basket
+
+        raw_files: list[tuple[str, bytes]] = []
+        for f in files[:12]:
+            raw = await _read_upload_limited(f, MAX_DOC_UPLOAD_BYTES, f.filename or "参考资料")
+            raw_files.append((f.filename or "file", raw))
+        try:
+            basket = ingest_context_basket(raw_files)
+            if not theme.strip() and not basket["doc_summaries"] and not requirements.strip():
+                raise HTTPException(status_code=400, detail="请先输入演示主题或上传至少 1 份参考资料")
+            return build_briefing_questions(theme, requirements, basket)
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/projects/from-brief")
+    async def create_from_solution_brief(
+        theme: str = Form(""),
+        page_count: int = Form(10),
+        requirements: str = Form(""),
+        answers_json: str = Form("{}"),
+        options_json: str = Form("{}"),
+        files: list[UploadFile] = File(default=[]),
+    ) -> dict[str, Any]:
+        import json as _json
+        from ppt_engine.solution_briefing import (
+            compile_briefed_requirements,
+            ingest_context_basket,
+            mount_basket_images_to_project,
+        )
+
+        raw_files: list[tuple[str, bytes]] = []
+        for f in files[:12]:
+            raw = await _read_upload_limited(f, MAX_DOC_UPLOAD_BYTES, f.filename or "参考资料")
+            raw_files.append((f.filename or "file", raw))
+        try:
+            basket = ingest_context_basket(raw_files)
+            effective_theme = theme.strip() or basket.get("inferred_theme", "").strip()
+            if not effective_theme:
+                raise HTTPException(status_code=400, detail="请输入演示主题或上传包含标题的参考文档")
+            answers = _json.loads(answers_json) if answers_json.strip() else {}
+            opts_dict = _json.loads(options_json) if options_json.strip() else {}
+            opts = DeckOptions.model_validate(opts_dict) if opts_dict else DeckOptions()
+            merged_req = compile_briefed_requirements(
+                user_requirements=requirements,
+                answers=answers if isinstance(answers, dict) else {},
+                basket=basket,
+            )
+            proj = get_engine().create_from_outline(
+                effective_theme,
+                page_count=page_count,
+                requirements=merged_req,
+                options=opts,
+            )
+            if basket["image_files"]:
+                mount_basket_images_to_project(proj, store, basket["image_files"])
+                proj = store.load_project(proj.id) or proj
+            return _serialize_project(proj, store)
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GeminiClientError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @app.post("/api/projects/from-text")
     def create_from_text(req: TextSplitReq) -> dict[str, Any]:
         if not req.text.strip():

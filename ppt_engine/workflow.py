@@ -2027,12 +2027,18 @@ class PPTWorkflowEngine:
             out_path = exports_dir / f"{safe_title}_template_{ts}.pptx"
             if progress_cb:
                 progress_cb(1, 2, "正在按原生商业模板直出 PPTX…")
+            master_pptx = (
+                brand_kit.master_pptx_path
+                if (brand_kit and getattr(brand_kit, "master_pptx_path", None))
+                else None
+            )
             saved_pptx = export_template_deck_pptx(
                 ready_slides,
                 out_path,
                 options=project.options,
                 title=project.name,
                 font_face=brand_font,
+                master_pptx_path=master_pptx,
             )
             saved_pptx = _stamp_logo_if_configured(saved_pptx)
             if progress_cb:

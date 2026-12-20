@@ -89,6 +89,8 @@ export interface BrandKit {
   font_family: string;
   logo_path?: string | null;
   logo_url?: string | null;
+  has_master_pptx?: boolean;
+  master_pptx_name?: string;
   reference_image_path?: string | null;
   reference_image_url?: string | null;
   page_prompts?: Record<string, string>;

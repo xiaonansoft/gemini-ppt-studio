@@ -1012,6 +1012,7 @@ def render_template_slide_to_pptx(
     slide_w_in: float = 13.333,
     slide_h_in: float = 7.5,
     page_num: Optional[int] = None,
+    preserve_master_bg: bool = False,
 ) -> dict[str, Any]:
     """Render a single `TemplateSlideSpec` into native PowerPoint shapes."""
     tokens = resolve_theme_tokens(palette)
@@ -1120,8 +1121,9 @@ def render_template_slide_to_pptx(
             )
         return stats
 
-    # Standard light/dark canvas for body layouts
-    _set_bg(slide_obj, tokens["bg"])
+    # Standard light/dark canvas for body layouts (skip when inheriting corporate .pptx Slide Master background!)
+    if not preserve_master_bg:
+        _set_bg(slide_obj, tokens["bg"])
 
     # 3. TOC Grid
     if layout == "toc_grid":
@@ -1679,6 +1681,47 @@ def render_template_slide_to_pptx(
     return stats
 
 
+def _prepare_presentation_canvas(
+    options: DeckOptions,
+    *,
+    title: str,
+    master_pptx_path: Optional[str] = None,
+) -> tuple[Any, Any, float, float, bool]:
+    """Create a fresh Presentation OR load a corporate `.pptx` master template cleanly."""
+    if master_pptx_path:
+        mp = Path(master_pptx_path)
+        if mp.is_file():
+            try:
+                prs = Presentation(str(mp))
+                # Strip any sample/demo slides bundled in the corporate template while preserving Slide Masters
+                sld_id_lst = prs.slides._sldIdLst
+                for sld_id in list(sld_id_lst):
+                    r_id = sld_id.rId
+                    sld_id_lst.remove(sld_id)
+                    prs.part.drop_rel(r_id)
+                w_in = float(prs.slide_width.inches) if prs.slide_width else 13.333
+                h_in = float(prs.slide_height.inches) if prs.slide_height else 7.5
+                best_layout = min(
+                    prs.slide_layouts,
+                    key=lambda ly: (
+                        len(ly.placeholders),
+                        0 if ("blank" in (ly.name or "").lower() or "空白" in (ly.name or "")) else 1,
+                    ),
+                )
+                prs.core_properties.title = title
+                return prs, best_layout, w_in, h_in, True
+            except Exception as exc:
+                logger.warning("Corporate master PPTX fallback to default blank (%s): %s", mp, exc)
+
+    w_in, h_in = slide_dimensions_inches(options.aspect_ratio)
+    prs = Presentation()
+    prs.slide_width = Inches(w_in)
+    prs.slide_height = Inches(h_in)
+    prs.core_properties.author = "Gemini PPT Studio"
+    prs.core_properties.title = title
+    return prs, prs.slide_layouts[6], w_in, h_in, False
+
+
 def export_template_deck_pptx(
     slides: Sequence[SlideCard],
     output_path: Path,
@@ -1687,22 +1730,24 @@ def export_template_deck_pptx(
     title: str = "Gemini PPT Studio",
     font_face: Optional[str] = None,
     specs_override: Optional[dict[str, TemplateSlideSpec]] = None,
+    master_pptx_path: Optional[str] = None,
 ) -> Path:
     """Export an entire deck using the deterministic Hybrid Template Engine (100% native PPTX)."""
-    w_in, h_in = slide_dimensions_inches(options.aspect_ratio)
     face = font_face or ("Arial" if options.language == "en" else "微软雅黑")
     palette = options.color_palette
-
-    prs = Presentation()
-    prs.slide_width = Inches(w_in)
-    prs.slide_height = Inches(h_in)
-    prs.core_properties.author = "Gemini PPT Studio"
-    prs.core_properties.title = title
-    blank = prs.slide_layouts[6]
+    prs, target_layout, w_in, h_in, using_master = _prepare_presentation_canvas(
+        options, title=title, master_pptx_path=master_pptx_path
+    )
 
     notes_list: list[str] = []
     for idx, slide in enumerate(slides):
-        slide_obj = prs.slides.add_slide(blank)
+        slide_obj = prs.slides.add_slide(target_layout)
+        if using_master:
+            # Remove empty layout placeholder boxes ("Click to add title") while keeping Master artwork/header/footer
+            for ph in list(slide_obj.placeholders):
+                el = ph._element
+                if el.getparent() is not None:
+                    el.getparent().remove(el)
         # Preserve already-generated 2.5D Hybrid RGBA slides natively when user hasn't overridden template_spec!
         if (
             not (specs_override and slide.id in specs_override)
@@ -1738,6 +1783,7 @@ def export_template_deck_pptx(
             slide_w_in=w_in,
             slide_h_in=h_in,
             page_num=None if spec.layout_id in ("cover_hero", "section_divider", "closing_cta") else idx + 1,
+            preserve_master_bg=using_master,
         )
         notes_list.append(spec.speaker_notes or slide.speaker_notes or "")
 

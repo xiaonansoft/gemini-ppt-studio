@@ -169,6 +169,8 @@ class BrandKit(BaseModel):
     font_family: str = "PingFang SC"
     logo_path: Optional[str] = None
     logo_position: Literal["top-left", "top-right", "bottom-left", "bottom-right", "none"] = "top-right"
+    master_pptx_path: Optional[str] = None
+    master_pptx_name: str = ""
     reference_image_path: Optional[str] = None
     page_prompts: dict[str, str] = Field(default_factory=dict)
     header_safe_pct: float = Field(default=8.0, ge=0.0, le=25.0)

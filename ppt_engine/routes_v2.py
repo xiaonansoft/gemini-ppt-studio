@@ -333,10 +333,13 @@ def create_v2_router(
         return trigger_generate_fn(project_id, target_ids)
 
     def _ser_kit(k: BrandKit) -> dict[str, Any]:
+        has_master = bool(k.master_pptx_path and Path(k.master_pptx_path).is_file())
         return {
             **k.model_dump(),
             "logo_url": store.to_media_url(k.logo_path),
             "reference_image_url": store.to_media_url(k.reference_image_path),
+            "has_master_pptx": has_master,
+            "master_pptx_name": k.master_pptx_name if has_master else "",
         }
 
     # 7. Brand Kit CRUD, 4-in-1 Style Gene Pack Export/Import & Apply
@@ -359,6 +362,8 @@ def create_v2_router(
             background_color=req.background_color,
             font_family=req.font_family,
             logo_path=existing.logo_path if existing else None,
+            master_pptx_path=existing.master_pptx_path if existing else None,
+            master_pptx_name=existing.master_pptx_name if existing else "",
             reference_image_path=existing.reference_image_path if existing else None,
             page_prompts=existing.page_prompts if existing else {},
             logo_position=req.logo_position,  # type: ignore
@@ -476,6 +481,45 @@ def create_v2_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         kit.logo_path = str(path)
+        store.save_brand_kit(kit)
+        return _ser_kit(kit)
+
+    @router.post("/brand-kits/{kit_id}/master-pptx")
+    async def upload_brand_kit_master_pptx(kit_id: str, file: UploadFile = File(...)):
+        kit = store.load_brand_kit(kit_id)
+        if kit is None:
+            raise HTTPException(status_code=404, detail="Brand kit not found")
+        raw = await file.read(MAX_JSON_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_JSON_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="PPTX 母版文件过大（上限 25 MB）")
+        try:
+            saved_path, hints = store.save_brand_kit_master_pptx(
+                kit_id, file.filename or "corporate_master.pptx", raw
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        kit.master_pptx_path = str(saved_path)
+        kit.master_pptx_name = Path(file.filename or "企业母版.pptx").name[:60]
+        if hints.get("font_family") and kit.font_family in ("", "PingFang SC"):
+            kit.font_family = hints["font_family"]
+        store.save_brand_kit(kit)
+        return {**_ser_kit(kit), "detected_theme": hints}
+
+    @router.delete("/brand-kits/{kit_id}/master-pptx")
+    def remove_brand_kit_master_pptx(kit_id: str):
+        kit = store.load_brand_kit(kit_id)
+        if kit is None:
+            raise HTTPException(status_code=404, detail="Brand kit not found")
+        if kit.master_pptx_path:
+            mp = Path(kit.master_pptx_path)
+            try:
+                kdir = store._resolve_brand_kit_dir(kit_id)
+                if is_within_dir(mp, kdir) and mp.is_file():
+                    mp.unlink(missing_ok=True)
+            except Exception:
+                pass
+        kit.master_pptx_path = None
+        kit.master_pptx_name = ""
         store.save_brand_kit(kit)
         return _ser_kit(kit)
 

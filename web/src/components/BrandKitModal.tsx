@@ -107,6 +107,28 @@ export const BrandKitModal: React.FC<Props> = ({
     }
   };
 
+  const handleMasterPptxUpload = async (kitId: string, file: File) => {
+    try {
+      const res = await apiV2.uploadBrandKitMasterPptx(kitId, file);
+      onNotify(
+        `已绑定企业母版「${res.master_pptx_name || file.name}」！导出可编辑版 PPTX 时将直接继承母版背景、页眉页脚与版式尺寸`
+      );
+      load();
+    } catch (err: any) {
+      onNotify(err.message || "上传企业 PPTX 母版失败", true);
+    }
+  };
+
+  const handleRemoveMasterPptx = async (kitId: string) => {
+    try {
+      await apiV2.removeBrandKitMasterPptx(kitId);
+      onNotify("已解绑企业 PPTX 母版");
+      load();
+    } catch (err: any) {
+      onNotify(err.message || "解绑失败", true);
+    }
+  };
+
   const handleExtractFromProject = async () => {
     if (!projectId) return;
     setSaving(true);
@@ -213,6 +235,19 @@ export const BrandKitModal: React.FC<Props> = ({
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold">
                       Logo：{LOGO_POSITION_LABELS[kit.logo_position] || kit.logo_position}
                     </span>
+                    {kit.has_master_pptx && (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-700 ring-1 ring-emerald-200">
+                        母版：{kit.master_pptx_name || "已挂载 .pptx"}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMasterPptx(kit.id)}
+                          title="解绑企业 PPTX 母版"
+                          className="ml-0.5 text-emerald-600 hover:text-red-600"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    )}
                   </div>
                   {(kit.reference_image_url || (kit.page_prompts && Object.keys(kit.page_prompts).length > 0)) && (
                     <div className="mt-2 flex items-center gap-2 rounded-lg bg-slate-50 p-1.5">
@@ -246,6 +281,22 @@ export const BrandKitModal: React.FC<Props> = ({
                             const f = e.target.files?.[0];
                             e.target.value = "";
                             if (f) handleLogoUpload(kit.id, f);
+                          }}
+                        />
+                      </label>
+                      <label
+                        title="上传公司官方空白 .pptx 母版，导出可编辑版 PPTX 时直接继承母版背景、页眉页脚与版式尺寸"
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                      >
+                        <Upload className="h-3 w-3" /> 企业母版(.pptx)
+                        <input
+                          type="file"
+                          accept=".pptx"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f) handleMasterPptxUpload(kit.id, f);
                           }}
                         />
                       </label>

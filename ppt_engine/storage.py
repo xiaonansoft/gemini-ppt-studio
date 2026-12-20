@@ -270,6 +270,60 @@ class ProjectStore:
             _atomic_write_bytes(out_path, raw)
             return out_path
 
+    def save_brand_kit_master_pptx(
+        self, kit_id: str, filename: str, raw: bytes
+    ) -> tuple[Path, dict[str, str]]:
+        """Validate & store a corporate `.pptx` template and extract theme hints."""
+        import xml.etree.ElementTree as ET
+        import zipfile
+        from pptx import Presentation
+
+        if not raw or len(raw) < 128:
+            raise ValueError("上传的 PPTX 母版文件为空或损坏。")
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                total_uncompressed = 0
+                for info in zf.infolist():
+                    if ".." in info.filename or info.filename.startswith(("/", "\\")):
+                        raise ValueError("PPTX 压缩包内包含不安全路径。")
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > 120 * 1024 * 1024:
+                        raise ValueError("PPTX 解压体积超出安全上限（120 MB）。")
+                theme_hints: dict[str, str] = {}
+                if "ppt/theme/theme1.xml" in zf.namelist():
+                    try:
+                        root = ET.fromstring(zf.read("ppt/theme/theme1.xml"))
+                        ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+                        for tag, out_key in (("accent1", "main_color"), ("accent2", "accent_color")):
+                            node = root.find(f".//a:clrScheme/a:{tag}/a:srgbClr", ns)
+                            if node is not None and node.attrib.get("val"):
+                                theme_hints[out_key] = f"#{node.attrib['val'].upper()[:6]}"
+                        ea_font = root.find(".//a:fontScheme/a:majorFont/a:ea", ns)
+                        if ea_font is not None and ea_font.attrib.get("typeface"):
+                            tf = ea_font.attrib["typeface"].strip()
+                            if tf:
+                                theme_hints["font_family"] = tf
+                    except Exception:
+                        pass
+        except zipfile.BadZipFile as exc:
+            raise ValueError("文件不是有效的 .pptx (OpenXML) 演示文稿。") from exc
+
+        try:
+            prs = Presentation(io.BytesIO(raw))
+            if len(prs.slide_layouts) == 0:
+                raise ValueError("该 PPTX 母版不包含任何可用版式（Slide Layouts）。")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"无法解析 PPTX 母版结构：{exc}") from exc
+
+        with self._brand_kit_lock:
+            kdir = self._resolve_brand_kit_dir(kit_id)
+            kdir.mkdir(parents=True, exist_ok=True)
+            out_path = kdir / "master_template.pptx"
+            _atomic_write_bytes(out_path, raw)
+            return out_path, theme_hints
+
     def load_brand_kit(self, kit_id: str) -> Optional[BrandKit]:
         try:
             kdir = self._resolve_brand_kit_dir(kit_id)
@@ -330,6 +384,7 @@ class ProjectStore:
 
         data = kit.model_dump()
         data.pop("logo_path", None)
+        data.pop("master_pptx_path", None)
         data.pop("reference_image_path", None)
         if isinstance(data.get("style_gene"), dict):
             data["style_gene"] = {
@@ -363,6 +418,8 @@ class ProjectStore:
         new_id = f"bk_{uuid.uuid4().hex[:8]}"
         raw_kit["id"] = new_id
         raw_kit["logo_path"] = None
+        raw_kit["master_pptx_path"] = None
+        raw_kit["master_pptx_name"] = ""
         raw_kit["reference_image_path"] = None
         if isinstance(raw_kit.get("style_gene"), dict):
             raw_kit["style_gene"] = {
