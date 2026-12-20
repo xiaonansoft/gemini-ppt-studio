@@ -274,9 +274,9 @@ class ProjectStore:
         self, kit_id: str, filename: str, raw: bytes
     ) -> tuple[Path, dict[str, str]]:
         """Validate & store a corporate `.pptx` template and extract theme hints."""
-        import xml.etree.ElementTree as ET
         import zipfile
         from pptx import Presentation
+        from .security import parse_safe_xml
 
         if not raw or len(raw) < 128:
             raise ValueError("上传的 PPTX 母版文件为空或损坏。")
@@ -292,7 +292,7 @@ class ProjectStore:
                 theme_hints: dict[str, str] = {}
                 if "ppt/theme/theme1.xml" in zf.namelist():
                     try:
-                        root = ET.fromstring(zf.read("ppt/theme/theme1.xml"))
+                        root = parse_safe_xml(zf.read("ppt/theme/theme1.xml"))
                         ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
                         for tag, out_key in (("accent1", "main_color"), ("accent2", "accent_color")):
                             node = root.find(f".//a:clrScheme/a:{tag}/a:srgbClr", ns)

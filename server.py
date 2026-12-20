@@ -829,6 +829,8 @@ def create_app(
             mount_basket_images_to_project,
         )
 
+        if not 1 <= page_count <= 60:
+            raise HTTPException(status_code=400, detail="页数需在 1 ~ 60 页之间")
         raw_files: list[tuple[str, bytes]] = []
         for f in files[:12]:
             raw = await _read_upload_limited(f, MAX_DOC_UPLOAD_BYTES, f.filename or "参考资料")
@@ -1585,7 +1587,7 @@ def create_app(
         return {
             "project": _serialize_project(updated, store),
             "template_spec": validated.model_dump(),
-            "warnings": audit_template_spec(validated),
+            "warnings": audit_template_spec(validated, palette=updated.options.color_palette),
         }
 
     @app.get("/api/projects/{project_id}/consistency-audit")

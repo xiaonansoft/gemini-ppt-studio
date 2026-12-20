@@ -1,73 +1,72 @@
 # Gemini PPT Studio
 
-基于 **Google Gemini 4 (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`) + Nano Banana 3 (`gemini-nano-banana-3`)** 的纯 Gemini 一站式多模态 AI PPT 引擎、CLI 自动化流水线与本地 Web 工作台。
+基于 **Google Gemini 4 (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`) + Nano Banana 3 (`gemini-nano-banana-3`)**，并原生支持无缝切换 **火山引擎方舟（DeepSeek + Doubao-Seed + Seedream）** 的一站式多模态 AI PPT 解决方案工作台、混合原生分层引擎与 CLI 自动化流水线。
 
-深度复刻并升级了「AI 整页生图 PPT + 后处理可编辑化」架构，充分利用 Gemini Interactions API (`v1beta`) 的原生结构化输出、Google Search 实时联网、原生硬蒙版局部编辑（`base_image + mask`）、4K 超分与分层 SVG 能力。
+融合了 **「80% 零成本原生可编辑模板 + 20% AI 视觉高光精绘」** 的现代工程化 PPT 工作流：既能 0 秒实时预览并导出 **100% 原生可编辑 PowerPoint 形状/表格/文本框（零底图文字残影）**，又能按需调用生图模型完成封面海报、2.5D 透明 RGBA 独立架构插画与局部硬蒙版精修。
 
 ---
 
 ## 核心特性
 
-1. **① 主题一键生成成套 PPT**：支持 Google Search 联网检索，结构化生成大纲、详实内容卡片与独立页面排版提示词（与全局配色解耦）；批量生图时自动锁定视觉基因、统一色板，并采用**章节过渡页一母多子复用**确保整套不跑偏。
-2. **② 长文本 / Markdown / Word (`.docx`) 无损拆分**：`python-docx` 还原标题层级与 Markdown 表格，按 6000 字无损切片拆分为成套页面，自动剥离配图/排版建议并合成目录页。
-3. **③ PDF / 截图原稿双通保图美化**：PyMuPDF 渲染每页原稿 → 第一通 Gemini 同步提取排版文案（过滤照片内部 LED/横幅文字）并裁切真实照片/科研图/Logo（剔除通用图标）→ Nano Banana 3 创意重排 → 第二通定位新图坐标，Canvas/Pillow **无损圆角贴回原始高清配图（PhotoRestore）**。
-4. **④ 单页精修工作台**：
-   - **硬蒙版涂抹精修**：红笔涂抹生成二值 PNG mask，调用 Nano Banana 3 原生 `base_image + mask` 局部重绘 + 本地羽化零漂移合成（非涂抹区 0 像素漂移）。
-   - **OCR 识字改字 / 一键换色 / 提取纯净底图 / 4K 原生超分 / 原生分层 SVG**。
-5. **⑤ 参考图 / PDF 风格克隆**：上传参考长图或参考 PDF（自动拼装前 10 页），Gemini 并行提取背景明暗、三色色板、Art Director 视觉 DNA 以及各页型（封面/目录/过渡/正文/结束）切片坐标；生图时按当前页型精准裁切参考图，并严格排除参考图 Logo/水印/文字。
-6. **效果图逆向重建（原生可编辑）**：把已经渲染好的整页效果图**逆向拆解成 100% 原生 PPT 元素**——
-   - VLM 从效果图 + OCR 文字清单逆向出结构化版式蓝图（卡片/胶囊/色条/表格/文本/图标/照片，0~1000 归一化坐标）；
-   - 像素测量几何（边界扫描）并采样真实填充色、描边色、圆角半径；检测多色标题并按像素切分 `runs`；
-   - 局部无痕去字生成干净底图（照片页自动回退 AI 硬蒙版修复），未被原生元素覆盖的插画/照片留在底图层；
-   - `python-pptx` 组装原生 AutoShape、`<a:tbl>` 表格与文本框，OCR 清单为唯一文案真相（漏字自动补录、杜撰文字自动剔除）。
-7. **文字可编辑版 PPTX 导出管线**：
-   - **Gemini 结构化 OCR + 艺术字判定（`is_artistic`）**：自动识别 3D/笔刷艺术主标保留像素，普通标题与正文转为可编辑文本框。
-   - **像素级排版还原**：采样外框背景色与墨水前景色、收紧 bbox、单行多色标题自动拆分 `runs`、竖排中文 `eaVert`、多行正文聚类与行距反推。
-   - **防幻觉两段式无痕擦字**：边缘采样梯度预覆盖 → Nano Banana 3 硬蒙版精擦 → 逐框像素差异校验（发现 AI 幻觉自动平滑回退本地梯度）→ 羽化圆角贴回原 2K 图。
-   - **`python-pptx` 原生组装 + OOXML 封面缩略图注入**（同时内置图片版 PPTX 与 PDF 极速导出）。
+1. **多源资料篮 + 方案 3 问对齐门禁（Context Basket & Briefing Gate）**
+   - 支持一次性拖入多份异构参考资料（`.docx` / `.pdf` / `.md` / `.txt` / `.csv`）及真实系统截图/现场照片（`.png` / `.jpg` / `.webp`）；
+   - 0 Token 毫秒级提取核心量化指标锚点，自动生成 **3 问对齐卡**（汇报立场、架构版式侧重、全篇锁死的关键数字口径），并将上传的真实截图智能挂载至系统样机展示页。
+2. **6 大 GitHub & X 大师 PPT 提示词流派（Skills 单一事实源融合）**
+   - 内置 `skills/*/SKILL.md` 标准技能包（同时兼容 Antigravity / Claude Code / Cursor / WorkBuddy 调用与 Web 工作台热加载）：
+     - `mckinsey-scqa`（麦肯锡金字塔 SCQA 战略汇报）
+     - `apple-bento-keynote`（苹果发布会 Bento 便当盒路演）
+     - `guizang-swiss-editorial`（归藏瑞士国际主义编辑部网格）
+     - `qiaomu-anti-slop`（向阳乔木 Anti-Slop 极简论断体）
+     - `industrial-25d-blueprint`（政企/工业智能 2.5D 原生分层蓝图）
+     - `feynman-story-course`（费曼沉浸式故事教学课件）
+3. **80/20 混合原生模板引擎（10 种高阶版式 + 企业 `.pptx` 母版继承 + 0-Token QA 自愈）**
+   - 拆页/生成大纲后 **0 秒渲染全部幻灯片原生排版预览**，涵盖封面、目录、章节过渡、双栏/三栏卡片、KPI 指标卡、对比矩阵表格、里程碑时间轴、**多层总体架构栈（`architecture_stack`）** 与 **真实系统截图浏览器样机页（`screenshot_showcase`）** 等 10 种原生版式；
+   - **企业 `.pptx` 母版继承**：品牌规范库支持上传企业自有 `.pptx` 母版文件，原生导出直接继承母版 Slide Master 的 Logo、页眉页脚与主题字体；
+   - **确定性 QA 自动体检与修复闭环**：毫秒级检测字号过小、行数溢出、对比度不足并一键压缩冗余前缀与超长标题。
+4. **故事线看板（Storyline Board）与全篇口径一致性副驾（Consistency Copilot）**
+   - 一键切换 **4 列全篇缩略图看板视图**，宏观审视 Action Title 叙事流、拖拽调序，自动巡检连续 3 页同构版式疲劳与文字墙超载；
+   - 跨页扫描同一核心指标（总投资、工期、路数/台套数、百分比）的前后数字冲突及专有名词混用，支持全篇一键批量对齐替换（含备注讲稿）。
+5. **真·原生分层 PPTX 与多管线导出**
+   - **原生可编辑 PPTX（推荐）**：直接由混合模板引擎或分层 SVG / 混合透明 RGBA 图层编译为 100% PowerPoint 原生 AutoShape、`<a:tbl>` 表格与文本框；
+   - **PDF / 截图原稿双通保图美化（PhotoRestore）**、**参考图/PDF 视觉基因克隆**、**效果图 VLM 逆向重建** 与 **两段式防幻觉无痕擦字导出**；
+   - **单页精修工作台**：支持红笔硬蒙版局部重绘（非涂抹区 0 像素漂移）、OCR 识字改字、一键换色、4K 超分与分层 SVG 转换。
 
 ---
 
 ## 快速开始
 
-### 1. 配置 Gemini API Key
+### 1. 安装依赖与配置 API Key
 
-复制 `.env.example` 为 `.env` 并填入 `GEMINI_API_KEY`（或在 Web 界面右上角「模型设置」中填写）：
+确保使用 **Python 3.11+**（推荐 `uv` 或 `venv`），复制 `.env.example` 为 `.env` 并填入 `GEMINI_API_KEY` 或火山方舟 `ARK_API_KEY`（也可启动后直接在 Web 界面右上角「模型设置」中配置）：
 
 ```bash
 cp .env.example .env
-# 编辑 .env，设置 GEMINI_API_KEY=AIza...
-```
-
-也可以通过 CLI 持久化配置：
-
-```bash
-.venv/bin/gemini-ppt config --api-key "YOUR_GEMINI_API_KEY"
+# 编辑 .env，填入 GEMINI_API_KEY=... 或切换 LLM_PROVIDER=volcengine 并填入 ARK_API_KEY=...
 ```
 
 ### 2. 启动本地 Web 工作台
 
 ```bash
+# 方式 A：通过 CLI 启动
 .venv/bin/gemini-ppt serve --port 8765
+
+# 方式 B：直接通过 uvicorn 启动
+.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8765
 ```
 
-浏览器打开 **http://127.0.0.1:8765** 即可使用完整可视化工作台（前端已预构建到 `web/dist`；如需开发热更新，可在 `web/` 目录运行 `npm run dev`）。
+浏览器打开 **http://127.0.0.1:8765** 即可使用完整可视化工作台（前端产物已预构建在 `web/dist`；如需前端开发调试，可在 `web/` 目录运行 `npm install && npm run dev`）。
 
-### 3. 命令行 / Agent 自动化流水线（无需浏览器）
+### 3. 命令行 / Agent 自动化流水线
 
 ```bash
-# 一键端到端：主题 -> 大纲 -> 成套 2K 生图 -> 文字可编辑版 PPTX
+# 一键端到端：主题 -> 大纲 -> 成套高清生图 -> 可编辑 PPTX
 .venv/bin/gemini-ppt pipeline "2026年具身智能机器人商业化趋势" --pages 8 --style 简洁商务 --mode editable_pptx
 
-# 挂载参考风格 PDF 克隆整套设计
-.venv/bin/gemini-ppt pipeline "Q4 战略复盘" --pages 10 --ref ./my_style_reference.pdf
-
-# 分步执行（支持 Word / Markdown / PDF 导入）
+# 分步导入 Word / Markdown / PDF 并导出
 .venv/bin/gemini-ppt split ./report.docx --style 政企汇报
 .venv/bin/gemini-ppt import-pdf ./old_slides.pdf --style 科技未来
-.venv/bin/gemini-ppt clone-style <PROJECT_ID> ./ref_deck.pdf
 .venv/bin/gemini-ppt generate <PROJECT_ID>
-.venv/bin/gemini-ppt export <PROJECT_ID> --mode editable_pptx
+.venv/bin/gemini-ppt export <PROJECT_ID> --mode native_layered_pptx
 ```
 
 ---
@@ -77,17 +76,29 @@ cp .env.example .env
 ```text
 gemini-ppt-studio/
 ├── ppt_engine/
-│   ├── config.py          # 环境变量与持久化模型配置
-│   ├── schemas.py         # Pydantic v2 领域模型 & Gemini Structured Output Schema
-│   ├── prompts.py         # 完整提示词工程库（12种预设、5类页型协议、保图重排、反彩虹卡等）
-│   ├── gemini_client.py   # google-genai Interactions API (v1beta) 统一封装
-│   ├── image_ops.py       # Pillow/NumPy 视觉后处理（色板、PhotoRestore、防幻觉擦字、像素OCR精修）
-│   ├── parsers.py         # Word(.docx) 转 Markdown、PDF 渲染与参考长图拼接、6000字无损切片
-│   ├── workflow.py        # 五大核心工作流 + 单页精修编排引擎
-│   ├── export_pptx.py     # 文字可编辑 PPTX（OCR+擦字+原生文本框+封面缩略图）/ 图片PPTX / PDF
-│   ├── storage.py         # 本地项目与媒体文件存储
-│   └── cli.py             # Typer + Rich 命令行入口 (`gemini-ppt`)
-├── server.py              # FastAPI 后端（REST + 后台异步任务轮询 + 静态前端托管）
-├── web/                   # React 19 + Vite + Tailwind v4 工作台前端
-└── tests/                 # pytest 单元测试与端到端 API/PPTX 验收测试
+│   ├── config.py              # 环境变量与持久化双引擎（Gemini / 火山方舟）配置
+│   ├── schemas.py             # Pydantic v2 领域模型 & Structured Output Schema
+│   ├── security.py            # SSRF/Fake-IP 校验、安全 XML 解析、路径与上传大小防线
+│   ├── skill_registry.py      # skills/*/SKILL.md 热加载注册表（单一事实源）
+│   ├── solution_briefing.py   # 多源资料篮解析、方案 3 问门禁与真实截图自动挂载
+│   ├── template_engine.py     # 10 种原生 PPTX 版式渲染器、企业母版继承与 0-Token QA 自愈
+│   ├── deck_consistency.py    # 故事线叙事体检、跨页数字/术语冲突扫描与安全批量替换
+│   ├── prompts.py             # 12 种预设风格、页型协议与技能规则注入器
+│   ├── gemini_client.py       # Google GenAI Interactions API (v1beta) 封装
+│   ├── ark_client.py          # 火山引擎方舟（DeepSeek / Doubao-Seed / Seedream）适配器
+│   ├── hybrid_composer.py     # 混合分层（原生表格卡片 + 透明 RGBA 独立插画）合成器
+│   ├── svg_to_pptx.py         # 分层 SVG 转 100% 原生 PowerPoint 形状编译器
+│   ├── reconstruct.py         # 整页效果图 VLM 逆向原生重建管线
+│   ├── export_pptx.py         # 多管线 PPTX / PDF 并发导出器
+│   ├── workflow.py            # 核心创作工作流与单页精修编排引擎
+│   ├── routes_v2.py           # Brand Kit 品牌库（含企业母版）、SSE 任务流、工程包导入导出
+│   ├── storage.py             # 本地原子化项目与品牌资产存储
+│   └── cli.py                 # Typer + Rich 命令行入口 (`gemini-ppt`)
+├── skills/                    # 6 大 PPT 大师提示词流派 + ppt-studio 标准 Agent Skills
+├── workbuddy-skills/          # WorkBuddy 专用分镜架构师技能包与桥接脚本
+├── specs/                     # SDD 架构宪章与混合模板引擎技术规范
+├── DESIGN.md                  # Web 工作台设计系统规范（Swiss Precision Light）
+├── server.py                  # FastAPI 后端服务入口
+├── web/                       # React 19 + TypeScript + Vite + Tailwind CSS v4 前端工作台
+└── tests/                     # pytest 全链路单元测试、安全回归与 API 验收测试
 ```

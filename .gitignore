@@ -17,6 +17,7 @@ __pycache__/
 
 # --- Node / frontend build artifacts (dist IS committed for zero-setup serve) ---
 web/node_modules/
+*.tsbuildinfo
 
 # --- OS / editor noise ---
 .DS_Store

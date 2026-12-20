@@ -236,3 +236,47 @@ def test_multi_source_context_basket_and_solution_brief_pipeline(tmp_path: Path)
     inferred_spec = infer_template_spec_from_slide(showcase_page, page_index=2)
     assert inferred_spec.layout_id == "screenshot_showcase"
     assert len(inferred_spec.slots.screenshots) == 2
+
+
+def test_solution_brief_validation_and_master_xxe_guard(tmp_path: Path) -> None:
+    import zipfile
+
+    settings = EngineSettings(gemini_api_key="test-key", data_dir=tmp_path, stagger_seconds=0.0)
+    store = ProjectStore(tmp_path)
+    app = create_app(settings_override=settings)
+    client = TestClient(app)
+
+    # 1. Corrupt PDF in Context Basket returns clean 400 (not 500)
+    r_bad_pdf = client.post(
+        "/api/projects/solution-brief",
+        data={"theme": "测试"},
+        files=[("files", ("corrupt.pdf", b"not-a-valid-pdf", "application/pdf"))],
+    )
+    assert r_bad_pdf.status_code == 400
+    assert "无法解析 PDF" in r_bad_pdf.json()["detail"]
+
+    # 2. Out-of-range page_count or malformed JSON on /api/projects/from-brief returns 400
+    r_bad_count = client.post(
+        "/api/projects/from-brief",
+        data={"theme": "测试", "page_count": "0"},
+    )
+    assert r_bad_count.status_code == 400
+
+    r_bad_json = client.post(
+        "/api/projects/from-brief",
+        data={"theme": "测试", "page_count": "6", "answers_json": "{broken"},
+    )
+    assert r_bad_json.status_code == 400
+
+    # 3. Corporate master PPTX with <!DOCTYPE / <!ENTITY inside theme1.xml does not expand XXE
+    base_pptx = _make_corporate_master_pptx_bytes()
+    tampered = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base_pptx), "r") as zin, zipfile.ZipFile(tampered, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "ppt/theme/theme1.xml":
+                data = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "PWNED">]><root>&xxe;</root>'
+            zout.writestr(item, data)
+    _, hints = store.save_brand_kit_master_pptx("bk_xxetest1", "xxe.pptx", tampered.getvalue())
+    assert hints == {}
+

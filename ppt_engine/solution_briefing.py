@@ -89,10 +89,16 @@ def ingest_context_basket(
         kind = "文档"
         if ext == ".docx":
             kind = "Word"
-            extracted = docx_to_markdown(raw)
+            try:
+                extracted = docx_to_markdown(raw)
+            except Exception as exc:
+                raise ValueError(f"无法解析 Word 文档 {safe_name}：{exc}") from exc
         elif ext == ".pdf":
             kind = "PDF"
-            extracted = _extract_pdf_text(raw)
+            try:
+                extracted = _extract_pdf_text(raw)
+            except Exception as exc:
+                raise ValueError(f"无法解析 PDF 文档 {safe_name}：{exc}") from exc
         elif ext in _TEXT_EXTS or not ext:
             kind = "表格/CSV" if ext in (".csv", ".tsv") else "Markdown/文本"
             extracted = _decode_text_bytes(raw)

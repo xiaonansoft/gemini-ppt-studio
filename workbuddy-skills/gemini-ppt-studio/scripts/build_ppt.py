@@ -18,7 +18,18 @@ import sys
 from pathlib import Path
 
 
-DEFAULT_STUDIO_ROOT = Path("/Users/yanwenqing/.gemini/antigravity/scratch/gemini-ppt-studio")
+def _detect_default_studio_root() -> Path:
+    env_root = os.environ.get("GEMINI_PPT_STUDIO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).expanduser()
+    # When invoked directly from `<repo>/workbuddy-skills/gemini-ppt-studio/scripts/build_ppt.py`
+    repo_candidate = Path(__file__).resolve().parents[3]
+    if (repo_candidate / "ppt_engine").is_dir():
+        return repo_candidate
+    return Path.home() / "gemini-ppt-studio"
+
+
+DEFAULT_STUDIO_ROOT = _detect_default_studio_root()
 
 
 def _reexec_in_studio_venv(studio_root: Path) -> None:

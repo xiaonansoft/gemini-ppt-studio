@@ -58,7 +58,7 @@ allowed-tools: Read, Write, Edit, Bash
 3. 将演讲提示与备答 Q&A 收口至末尾 `<!-- 以下内容不上页 -->` 下方，保存为 `<项目名>_ppt_prompt.md`。
 
 ### 阶段 3：可选一键联动本地 Gemini PPT Studio 生成 PPTX
-当用户希望直接把写好的 `.md` 导入本地工作台或直接生成可编辑 `.pptx` 时，执行本技能自带桥接脚本 `scripts/build_ppt.py`（本地引擎路径：`/Users/yanwenqing/.gemini/antigravity/scratch/gemini-ppt-studio`）：
+当用户希望直接把写好的 `.md` 导入本地工作台或直接生成可编辑 `.pptx` 时，执行本技能自带桥接脚本 `scripts/build_ppt.py`（默认自动探测当前仓库根目录，若技能已独立复制到 `~/.workbuddy/skills/`，可通过环境变量 `GEMINI_PPT_STUDIO_ROOT` 或 `--studio-root` 指定本地引擎目录）：
 
 1. **方式 A — 极速拆页导入本地 Web Studio（0.1 秒完成，方便用户在网页微调或挂载企业母版底图）**：
    ```bash
