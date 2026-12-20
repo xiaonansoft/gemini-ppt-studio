@@ -339,3 +339,42 @@ def test_workflow_export_ocr_flags_brand_kit_and_ark_ocr_gate(tmp_path: Path):
     assert ark_settings.allow_cross_provider_ocr is False
     ark = VolcengineArkService(ark_settings)
     assert ark._gemini_ocr_fallback is None
+
+
+def test_validate_external_url_allows_tun_fake_ip_for_public_domains_but_blocks_ssrf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    from ppt_engine.security import validate_external_url
+
+    # 1. Public domain resolving to Clash / Surge TUN Fake-IP (198.18.0.235) MUST be permitted
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.235", port))],
+    )
+    assert (
+        validate_external_url("https://ark.cn-beijing.volces.com/api/v3", allow_private=False)
+        == "https://ark.cn-beijing.volces.com/api/v3"
+    )
+
+    # 2. Direct literal Fake-IP or LAN/loopback/IMDS literal IPs MUST still be rejected
+    for bad_lit in (
+        "https://198.18.0.235/api/v3",
+        "https://127.0.0.1/api",
+        "https://192.168.1.10/api",
+        "https://169.254.169.254/latest/meta-data",
+    ):
+        with pytest.raises(ValueError):
+            validate_external_url(bad_lit, allow_private=False)
+
+    # 3. DNS rebinding of a domain to real LAN / loopback / IMDS IPs MUST still be rejected
+    for rebind_ip in ("127.0.0.1", "10.0.0.8", "192.168.0.1", "169.254.169.254"):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, _ip=rebind_ip, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, port))],
+        )
+        with pytest.raises(ValueError):
+            validate_external_url("https://rebind.example.com/api", allow_private=False)
+

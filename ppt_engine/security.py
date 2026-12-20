@@ -117,7 +117,25 @@ def _allow_private_urls_env() -> bool:
     return os.getenv("ALLOW_PRIVATE_API_URLS", "").strip().lower() in ("1", "true", "yes")
 
 
-def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+_TUN_FAKE_IPV4_NET = ipaddress.ip_network("198.18.0.0/15")
+_TUN_FAKE_IPV6_NET = ipaddress.ip_network("fdfe:dcba:9876::/48")
+_LOCAL_DOMAIN_SUFFIXES = (".local", ".internal", ".lan", ".localhost", ".home.arpa")
+
+
+def _is_tun_fake_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for Clash / Mihomo / Surge / Sing-box TUN Fake-IP virtual DNS addresses."""
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        return ip_obj in _TUN_FAKE_IPV4_NET
+    return ip_obj in _TUN_FAKE_IPV6_NET
+
+
+def _is_forbidden_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_tun_fake_ip: bool = False,
+) -> bool:
+    if allow_tun_fake_ip and _is_tun_fake_ip(ip_obj):
+        return False
     return bool(
         ip_obj.is_private
         or ip_obj.is_loopback
@@ -148,17 +166,18 @@ def validate_external_url(
     if not host:
         raise ValueError("URL 缺少有效主机名。")
     if not use_allow_private:
-        if host in ("localhost", "ip6-localhost") or host.endswith(".local") or host.endswith(".internal"):
+        if host in ("localhost", "ip6-localhost") or host.endswith(_LOCAL_DOMAIN_SUFFIXES):
             raise ValueError(f"禁止访问内网或本地地址: {host}")
-        # Check literal IP first
+        # Check literal IP first (never allow literal Fake-IP or private IP in URL)
         try:
             ip_lit = ipaddress.ip_address(host)
         except ValueError:
             ip_lit = None
         if ip_lit is not None:
-            if _is_forbidden_ip(ip_lit):
+            if _is_forbidden_ip(ip_lit, allow_tun_fake_ip=False):
                 raise ValueError(f"禁止访问内网/保留 IP 地址: {host}")
         else:
+            is_public_fqdn = "." in host
             try:
                 infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
             except socket.gaierror:
@@ -171,6 +190,6 @@ def validate_external_url(
                     ip_res = ipaddress.ip_address(addr)
                 except ValueError:
                     continue
-                if _is_forbidden_ip(ip_res):
+                if _is_forbidden_ip(ip_res, allow_tun_fake_ip=is_public_fqdn):
                     raise ValueError(f"主机名 {host} 解析到受限内网 IP ({addr})，已拒绝请求。")
     return s
