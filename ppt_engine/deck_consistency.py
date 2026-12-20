@@ -449,7 +449,7 @@ def batch_replace_in_project(
     affected_pages: list[dict[str, Any]] = []
     total_replacements = 0
 
-    skip_spec_keys = {"layout_id", "theme_id", "asset_path", "asset_url", "placement"}
+    skip_spec_keys = {"layout_id", "theme_id", "asset_path", "asset_url", "placement", "kind"}
     if not include_notes:
         skip_spec_keys.add("speaker_notes")
 

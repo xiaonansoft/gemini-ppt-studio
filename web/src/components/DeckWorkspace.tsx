@@ -66,6 +66,7 @@ import {
   inferClientTemplateSpec,
   isVisualHeroPage,
 } from "./TemplateSlideRenderer";
+import { DIAGRAM_OPTIONS } from "../utils/diagramSvg";
 
 const RENDER_MODE_LABELS: Record<RenderMode, string> = {
   auto: "智能路由（推荐 · 自动选最优分层）",
@@ -2595,17 +2596,30 @@ const SlideRowCard: React.FC<RowProps> = ({
                 🔷 原生矢量
               </span>
             )}
-            {!page.generated_image_url && page.type === "text" && (
-              isVisualHeroPage(page, index) ? (
-                <span className="rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
-                  🎨 重点视觉页 · 建议 AI 精绘
-                </span>
-              ) : (
+            {!page.generated_image_url && page.type === "text" && (() => {
+              if (isVisualHeroPage(page, index)) {
+                return (
+                  <span className="rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                    🎨 重点视觉页 · 建议 AI 精绘
+                  </span>
+                );
+              }
+              const previewSpec = inferClientTemplateSpec(page, index, title, content);
+              if (previewSpec.layout_id === "smart_diagram") {
+                const dName =
+                  DIAGRAM_OPTIONS.find((d) => d.id === previewSpec.slots.diagram?.kind)?.name || "咨询关系图";
+                return (
+                  <span className="rounded-md bg-teal-600/95 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                    🔷 {dName} (0 Token)
+                  </span>
+                );
+              }
+              return (
                 <span className="rounded-md bg-emerald-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
                   ⚡ 原生版式就绪 (0 Token)
                 </span>
-              )
-            )}
+              );
+            })()}
           </div>
 
           {page.generated_image_url ? (

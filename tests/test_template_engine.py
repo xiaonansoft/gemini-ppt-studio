@@ -109,6 +109,14 @@ def _sample_specs() -> list[TemplateSlideSpec]:
             ),
         ),
         TemplateSlideSpec(
+            layout_id="smart_diagram",
+            header=TemplateHeader(kicker="闭环模型", title="感知研判与处置自进化闭环飞轮"),
+            slots=TemplateSlots(
+                bullets=["秒级感知：全域终端采集", "智能研判：多模态过滤误报", "自动派单：一分钟直达班组", "数据复盘：持续迭代模型"],
+                callout="四步数据飞轮驱动隐患处置提速 80%",
+            ),
+        ),
+        TemplateSlideSpec(
             layout_id="screenshot_showcase",
             header=TemplateHeader(kicker="SYSTEM SHOWCASE", title="监控指挥大屏界面展示"),
             slots=TemplateSlots(
@@ -135,7 +143,7 @@ def _sample_specs() -> list[TemplateSlideSpec]:
 
 def test_all_8_layouts_render_light_dark_and_ratios(tmp_path: Path):
     specs = _sample_specs()
-    assert len(specs) == len(LAYOUT_CATALOG) == 10
+    assert len(specs) == len(LAYOUT_CATALOG) == 11
 
     for theme_name, palette in [
         ("light", ColorPalette(main="#1E3A8A", secondary="#FFFFFF", accent="#0EA5E9")),
@@ -152,7 +160,7 @@ def test_all_8_layouts_render_light_dark_and_ratios(tmp_path: Path):
             assert saved.exists() and saved.stat().st_size > 0
 
             prs = Presentation(str(saved))
-            assert len(prs.slides) == 10
+            assert len(prs.slides) == 11
             # Cover has speaker notes injected
             assert "开场白备注" in prs.slides[0].notes_slide.notes_text_frame.text
             # Comparison table is a real native PPTX table
@@ -263,7 +271,7 @@ def test_template_api_endpoints_and_workflow_export(tmp_path: Path):
 
     r_layouts = client.get("/api/templates/layouts")
     assert r_layouts.status_code == 200
-    assert len(r_layouts.json()["layouts"]) == 10
+    assert len(r_layouts.json()["layouts"]) == 11
 
     proj = Project(
         name="模板直出测试",

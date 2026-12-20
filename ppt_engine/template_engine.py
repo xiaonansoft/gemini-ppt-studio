@@ -33,9 +33,19 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 from pydantic import BaseModel, Field
 
+from .diagram_svg import (
+    DIAGRAM_CATALOG,
+    DiagramKind,
+    DiagramNode,
+    DiagramSpec,
+    infer_diagram_spec,
+    populate_diagram_spec,
+    render_diagram_svg,
+)
 from .export_pptx import slide_dimensions_inches
 from .notes_exporter import inject_speaker_notes_to_pptx
 from .schemas import ColorPalette, DeckOptions, SlideCard
+from .svg_to_pptx import add_svg_as_native_pptx_shapes
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +57,7 @@ LayoutId = Literal[
     "comparison_table",
     "process_timeline",
     "architecture_stack",
+    "smart_diagram",
     "screenshot_showcase",
     "split_media_text",
     "closing_cta",
@@ -64,6 +75,7 @@ LAYOUT_CATALOG: list[dict[str, str]] = [
     {"id": "comparison_table", "name": "原生对比表", "desc": "真·原生 PPT 表格 + 底部结论条"},
     {"id": "process_timeline", "name": "流程时间轴", "desc": "3~5 步横向节点连线 + 要点说明"},
     {"id": "architecture_stack", "name": "多层总体架构图", "desc": "3~6 层水平技术架构栈 + 模块积木 + 右侧纵贯保障柱"},
+    {"id": "smart_diagram", "name": "咨询关系图表", "desc": "8 类参数化矢量商务图（飞轮闭环/中心辐射/四象限/金字塔/漏斗/燕尾流/维恩/逻辑树）"},
     {"id": "screenshot_showcase", "name": "真实截图样机页", "desc": "浏览器/指挥大屏样机框无损直嵌真实截图 + 右侧亮点标注"},
     {"id": "split_media_text", "name": "图文分栏页", "desc": "左图右文/左文右图（无图自动折叠为全宽卡片）"},
     {"id": "closing_cta", "name": "结束致谢页", "desc": "行动建议/请批事项 + 致谢收尾"},
@@ -125,6 +137,7 @@ class TemplateSlots(BaseModel):
     steps: list[TemplateStepItem] = Field(default_factory=list)
     layers: list[TemplateArchLayer] = Field(default_factory=list)
     side_pillars: list[str] = Field(default_factory=list)
+    diagram: Optional[DiagramSpec] = None
     screenshots: list[TemplateScreenshotItem] = Field(default_factory=list)
     illustration: TemplateIllustrationSlot = Field(default_factory=TemplateIllustrationSlot)
     meta_line: str = ""
@@ -307,6 +320,10 @@ def audit_template_spec(
             warnings.append(f"架构层（{', '.join(crowded_layers[:2])}）模块数超过 6 个，建议精简核心子模块。")
     if spec.layout_id == "screenshot_showcase" and len(spec.slots.screenshots) > 4:
         warnings.append(f"单页截图超过 4 张（当前 {len(spec.slots.screenshots)} 张），将仅展示前 4 张。")
+    if spec.layout_id == "smart_diagram":
+        diag = spec.slots.diagram
+        if diag and len(diag.nodes) > 6:
+            warnings.append(f"关系图表节点超过 6 个（当前 {len(diag.nodes)} 个），将仅渲染前 6 个核心节点。")
     if spec.slots.illustration.enabled:
         ap = spec.slots.illustration.asset_path
         if not ap or not Path(ap).is_file():
@@ -324,6 +341,40 @@ def audit_template_spec(
     if total_chars > 360:
         warnings.append(f"本页文本密度较高（{total_chars} 字），已启用自动缩字号。")
     return warnings
+
+
+def _ensure_diagram_spec(spec: TemplateSlideSpec) -> DiagramSpec:
+    """Ensure `spec.slots.diagram` has valid nodes, hydrating from bullets/cards/steps/layers when switched."""
+    existing = spec.slots.diagram
+    kind: DiagramKind = existing.kind if existing is not None else "cycle_loop"
+    if existing is not None and existing.nodes:
+        return existing
+
+    source_lines: list[str] = list(spec.slots.bullets)
+    if not source_lines and spec.slots.cards:
+        source_lines = [
+            f"{c.label or c.metric}：{c.detail}".strip(" ：")
+            for c in spec.slots.cards
+            if (c.metric or c.label or c.detail)
+        ]
+    if not source_lines and spec.slots.steps:
+        source_lines = [
+            f"{s.title}：{s.detail}".strip(" ：")
+            for s in spec.slots.steps
+            if (s.title or s.detail)
+        ]
+    if not source_lines and spec.slots.layers:
+        source_lines = [
+            f"{ly.name}：{' + '.join(ly.modules)}".strip(" ：")
+            for ly in spec.slots.layers
+            if ly.name
+        ]
+    populated = populate_diagram_spec(kind, spec.header.title, source_lines)
+    if existing is not None and existing.center_title:
+        populated.center_title = existing.center_title
+    if existing is not None and existing.center_subtitle:
+        populated.center_subtitle = existing.center_subtitle
+    return populated
 
 
 def auto_fix_slide_overflow(
@@ -412,6 +463,13 @@ def auto_fix_slide_overflow(
             actions.append("架构页缺少分层定义，已从要点自动构建分层积木")
         if len(fixed.slots.layers) > 6:
             split_suggested = True
+    if fixed.layout_id == "smart_diagram":
+        if fixed.slots.diagram is None or not fixed.slots.diagram.nodes:
+            fixed.slots.diagram = _ensure_diagram_spec(fixed)
+            actions.append("关系图表缺少节点数据，已从本页要点自动填充结构化节点")
+        elif len(fixed.slots.diagram.nodes) > 6:
+            fixed.slots.diagram.nodes = fixed.slots.diagram.nodes[:6]
+            actions.append("关系图表节点超过 6 个，已自动收敛至前 6 个关键节点")
     if fixed.layout_id == "toc_grid" and len(fixed.slots.steps) > 6:
         split_suggested = True
 
@@ -733,6 +791,22 @@ def infer_template_spec_from_slide(
                     placement="left" if (slide.layer_plan and slide.layer_plan.illustration_placement == "left") else "right",
                     asset_path=asset_path,
                 ),
+            ),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    # Solution Layout C: Parametric Consulting & Architecture Relationship Diagrams (8 vector families)
+    diag_hit = infer_diagram_spec(title, slide.custom_prompt or "", bullets)
+    if diag_hit is not None:
+        diag_meta = next((d for d in DIAGRAM_CATALOG if d["id"] == diag_hit.kind), None)
+        kicker_lbl = f"{diag_meta['badge']}模型" if diag_meta else "核心机制"
+        return TemplateSlideSpec(
+            layout_id="smart_diagram",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker=kicker_lbl, title=title, subtitle=""),
+            slots=TemplateSlots(
+                diagram=diag_hit,
+                bullets=bullets[:6],
             ),
             speaker_notes=slide.speaker_notes or "",
         )
@@ -1642,7 +1716,66 @@ def render_template_slide_to_pptx(
         _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
         return stats
 
-    # 10. Split Media + Text (gracefully collapses to full-width cards when no image!)
+    # 10. Parametric Consulting Relationship Diagram (SVG -> 100% Native Editable PowerPoint Vector Shapes)
+    if spec.layout_id == "smart_diagram":
+        body_y = _render_standard_header(
+            slide_obj,
+            spec,
+            tokens,
+            font_face=font_face,
+            w_in=slide_w_in,
+            margin_x=margin_x,
+        )
+        avail_h = slide_h_in - body_y - 0.78
+        has_callout = bool(spec.slots.callout.strip())
+        diag_h_in = max(2.8, avail_h - (0.56 if has_callout else 0.06))
+        diag_spec = _ensure_diagram_spec(spec)
+
+        sx = 1920.0 / slide_w_in
+        sy = 1080.0 / slide_h_in
+        svg_str = render_diagram_svg(
+            diag_spec,
+            palette=palette,
+            viewport=(
+                margin_x * sx,
+                (body_y + 0.04) * sy,
+                content_w * sx,
+                diag_h_in * sy,
+            ),
+            full_slide_viewbox=True,
+            slide_vb_size=(1920.0, 1080.0),
+        )
+        svg_stats = add_svg_as_native_pptx_shapes(
+            slide_obj,
+            svg_str,
+            slide_w_in=slide_w_in,
+            slide_h_in=slide_h_in,
+            font_face=font_face,
+        )
+        stats["diagram_shapes"] = svg_stats.get("shapes", 0) + svg_stats.get("lines", 0) + svg_stats.get("textboxes", 0)
+
+        if has_callout:
+            cy = body_y + diag_h_in + 0.14
+            _add_rect(slide_obj, margin_x, cy, content_w, 0.42, fill_hex=tokens["subtle_main"], rounded=True, radius=0.06)
+            _add_text(
+                slide_obj,
+                margin_x + 0.22,
+                cy + 0.03,
+                content_w - 0.44,
+                0.36,
+                spec.slots.callout,
+                font_face=font_face,
+                size_pt=12.5,
+                color_hex=tokens["ink"],
+                bold=True,
+                valign=MSO_ANCHOR.MIDDLE,
+                auto_shrink_min=MIN_BODY_PT,
+            )
+
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 11. Split Media + Text (gracefully collapses to full-width cards when no image!)
     body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
     img_info = _try_load_valid_image(spec.slots.illustration.asset_path) if spec.slots.illustration.enabled else None
     avail_h = slide_h_in - body_y - 0.78

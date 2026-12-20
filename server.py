@@ -1482,9 +1482,28 @@ def create_app(
 
     @app.get("/api/templates/layouts")
     def list_template_layouts() -> dict[str, Any]:
+        from ppt_engine.diagram_svg import DIAGRAM_CATALOG
         from ppt_engine.template_engine import LAYOUT_CATALOG
 
-        return {"layouts": LAYOUT_CATALOG}
+        return {"layouts": LAYOUT_CATALOG, "diagrams": DIAGRAM_CATALOG}
+
+    @app.get("/api/diagrams/catalog")
+    def list_diagram_catalog() -> dict[str, Any]:
+        from ppt_engine.diagram_svg import DIAGRAM_CATALOG
+
+        return {"diagrams": DIAGRAM_CATALOG}
+
+    @app.post("/api/diagrams/render-svg")
+    def render_diagram_svg_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+        from ppt_engine.diagram_svg import DiagramSpec, render_diagram_svg
+
+        try:
+            spec = DiagramSpec.model_validate(payload.get("diagram") or payload)
+            pal = ColorPalette.model_validate(payload["palette"]) if isinstance(payload.get("palette"), dict) else None
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"图表参数无效：{exc}") from exc
+        svg = render_diagram_svg(spec, palette=pal)
+        return {"kind": spec.kind, "svg": svg}
 
     @app.post("/api/projects/{project_id}/pages/{page_id}/template-spec")
     def generate_page_template_spec(project_id: str, page_id: str) -> dict[str, Any]:

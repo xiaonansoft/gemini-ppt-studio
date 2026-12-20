@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
   ColorPalette,
+  DiagramKind,
   SlideCard,
   TemplateArchLayer,
   TemplateLayoutId,
   TemplateScreenshotItem,
   TemplateSlideSpec,
 } from "../types";
+import {
+  DIAGRAM_OPTIONS,
+  ensureDiagramSpecFromTemplate,
+  inferDiagramSpec,
+  renderDiagramBodySvg,
+} from "../utils/diagramSvg";
 
 export const TEMPLATE_LAYOUT_OPTIONS: { id: TemplateLayoutId; label: string }[] = [
   { id: "cover_hero", label: "封面页" },
@@ -16,6 +23,7 @@ export const TEMPLATE_LAYOUT_OPTIONS: { id: TemplateLayoutId; label: string }[] 
   { id: "comparison_table", label: "原生对比表" },
   { id: "process_timeline", label: "流程时间轴" },
   { id: "architecture_stack", label: "多层总体架构图" },
+  { id: "smart_diagram", label: "咨询关系图表 (8类矢量)" },
   { id: "screenshot_showcase", label: "真实截图样机页" },
   { id: "split_media_text", label: "图文分栏页" },
   { id: "closing_cta", label: "结束致谢页" },
@@ -391,6 +399,24 @@ export function inferClientTemplateSpec(
         ...baseSlots,
         bullets: bullets.length ? bullets.slice(0, 5) : content ? [content] : [],
         illustration: { ...baseSlots.illustration, enabled: Boolean(firstAssetUrl) },
+      },
+      footer_note: "",
+      speaker_notes: slide.speaker_notes || "",
+    };
+  }
+
+  // Parametric Consulting Relationship Diagrams (8 vector families)
+  const diagHit = inferDiagramSpec(title, slide.custom_prompt || "", bullets);
+  if (diagHit) {
+    const diagMeta = DIAGRAM_OPTIONS.find((d) => d.id === diagHit.kind);
+    return {
+      layout_id: "smart_diagram",
+      theme_id: "default",
+      header: { kicker: diagMeta ? `${diagMeta.badge}模型` : "核心机制", title, subtitle: "" },
+      slots: {
+        ...baseSlots,
+        diagram: diagHit,
+        bullets: bullets.slice(0, 6),
       },
       footer_note: "",
       speaker_notes: slide.speaker_notes || "",
@@ -890,6 +916,25 @@ export const TemplateSlideRenderer: React.FC<RendererProps> = ({
         </div>
       )}
 
+      {spec.layout_id === "smart_diagram" && (
+        <div className="flex min-h-0 flex-1 flex-col justify-between gap-2">
+          <div
+            className="min-h-0 flex-1 overflow-hidden"
+            dangerouslySetInnerHTML={{
+              __html: renderDiagramBodySvg(ensureDiagramSpecFromTemplate(spec), palette),
+            }}
+          />
+          {spec.slots.callout && (
+            <div
+              className="truncate rounded-lg px-3 py-1 text-[10px] font-bold"
+              style={{ backgroundColor: t.subtleMain, color: t.ink }}
+            >
+              {spec.slots.callout}
+            </div>
+          )}
+        </div>
+      )}
+
       {spec.layout_id === "screenshot_showcase" && (
         <div className="flex min-h-0 flex-1 gap-3.5">
           {/* Sleek Browser / Command-Screen Chrome Mockup */}
@@ -1013,7 +1058,19 @@ export const TemplateSlideEditor: React.FC<EditorProps> = ({ spec, onChange }) =
         <label className="mb-1 block font-bold text-slate-300">版式模板（实时预览 · 0 Token）</label>
         <select
           value={spec.layout_id}
-          onChange={(e) => onChange({ ...spec, layout_id: e.target.value as TemplateLayoutId })}
+          onChange={(e) => {
+            const nextLayout = e.target.value as TemplateLayoutId;
+            if (nextLayout === "smart_diagram") {
+              const hydrated = ensureDiagramSpecFromTemplate(spec);
+              onChange({
+                ...spec,
+                layout_id: nextLayout,
+                slots: { ...spec.slots, diagram: hydrated },
+              });
+            } else {
+              onChange({ ...spec, layout_id: nextLayout });
+            }
+          }}
           className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white outline-none focus:border-indigo-500"
         >
           {TEMPLATE_LAYOUT_OPTIONS.map((opt) => (
@@ -1096,6 +1153,192 @@ export const TemplateSlideEditor: React.FC<EditorProps> = ({ spec, onChange }) =
           ))}
         </div>
       )}
+
+      {spec.layout_id === "smart_diagram" && (() => {
+        const diag = ensureDiagramSpecFromTemplate(spec);
+        const setDiag = (nextDiag: typeof diag) => patchSlots({ diagram: nextDiag });
+        return (
+          <div className="space-y-2.5">
+            <div>
+              <label className="mb-1.5 block font-bold text-slate-300">
+                一键切换关系图模型（8 类 100% 原生 PPT 矢量图形）
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {DIAGRAM_OPTIONS.map((opt) => {
+                  const active = diag.kind === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDiag(ensureDiagramSpecFromTemplate(spec, opt.id as DiagramKind))}
+                      className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                        active
+                          ? "border-indigo-400 bg-indigo-600/30 text-white"
+                          : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-600"
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold">{opt.name}</div>
+                      <div className="truncate text-[10px] text-slate-400">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {diag.kind === "quadrant_2x2" ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  value={diag.y_axis_top}
+                  onChange={(e) => setDiag({ ...diag, y_axis_top: e.target.value })}
+                  placeholder="Y轴顶：高业务价值"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+                <input
+                  value={diag.y_axis_bottom}
+                  onChange={(e) => setDiag({ ...diag, y_axis_bottom: e.target.value })}
+                  placeholder="Y轴底：常规稳态"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+                <input
+                  value={diag.x_axis_left}
+                  onChange={(e) => setDiag({ ...diag, x_axis_left: e.target.value })}
+                  placeholder="X轴左：基础投入"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+                <input
+                  value={diag.x_axis_right}
+                  onChange={(e) => setDiag({ ...diag, x_axis_right: e.target.value })}
+                  placeholder="X轴右：高战略协同"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+              </div>
+            ) : (
+              (diag.kind === "cycle_loop" ||
+                diag.kind === "hub_orbit" ||
+                diag.kind === "venn_synergy" ||
+                diag.kind === "tree_decomposition") && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-400">中心 / 总纲标题</label>
+                    <input
+                      value={diag.center_title}
+                      onChange={(e) => setDiag({ ...diag, center_title: e.target.value })}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-400">中心副标题</label>
+                    <input
+                      value={diag.center_subtitle}
+                      onChange={(e) => setDiag({ ...diag, center_subtitle: e.target.value })}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              )
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-300">图表节点（{diag.nodes.length}）</span>
+                {diag.kind !== "quadrant_2x2" && diag.nodes.length < (diag.kind === "venn_synergy" ? 3 : 6) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDiag({
+                        ...diag,
+                        nodes: [
+                          ...diag.nodes,
+                          {
+                            badge: String(diag.nodes.length + 1).padStart(2, "0"),
+                            title: `新增节点 ${diag.nodes.length + 1}`,
+                            detail: "",
+                            metric: "",
+                          },
+                        ],
+                      })
+                    }
+                    className="rounded bg-indigo-600/30 px-2 py-0.5 text-[11px] font-bold text-indigo-300 hover:bg-indigo-600/50"
+                  >
+                    + 新增节点
+                  </button>
+                )}
+              </div>
+              {diag.nodes.map((nd, idx) => (
+                <div key={idx} className="space-y-1 rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={nd.badge}
+                      placeholder="编号"
+                      onChange={(e) => {
+                        const next = [...diag.nodes];
+                        next[idx] = { ...nd, badge: e.target.value };
+                        setDiag({ ...diag, nodes: next });
+                      }}
+                      className="w-14 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                    />
+                    <input
+                      value={nd.title}
+                      placeholder="节点名称"
+                      onChange={(e) => {
+                        const next = [...diag.nodes];
+                        next[idx] = { ...nd, title: e.target.value };
+                        setDiag({ ...diag, nodes: next });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    />
+                    <input
+                      value={nd.metric}
+                      placeholder="指标(可选)"
+                      onChange={(e) => {
+                        const next = [...diag.nodes];
+                        next[idx] = { ...nd, metric: e.target.value };
+                        setDiag({ ...diag, nodes: next });
+                      }}
+                      className="w-20 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                    />
+                    {diag.kind !== "quadrant_2x2" && diag.nodes.length > (diag.kind === "venn_synergy" ? 2 : 3) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDiag({
+                            ...diag,
+                            nodes: diag.nodes.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="rounded px-1.5 py-0.5 text-[11px] text-rose-400 hover:bg-rose-950"
+                        title="删除节点"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    value={nd.detail}
+                    placeholder="节点说明文案"
+                    onChange={(e) => {
+                      const next = [...diag.nodes];
+                      next[idx] = { ...nd, detail: e.target.value };
+                      setDiag({ ...diag, nodes: next });
+                    }}
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-400">底部总结结论条（可选）</label>
+              <input
+                type="text"
+                value={spec.slots.callout}
+                onChange={(e) => patchSlots({ callout: e.target.value })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white outline-none"
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {spec.layout_id === "architecture_stack" && (
         <div className="space-y-2">

@@ -259,9 +259,38 @@ export type TemplateLayoutId =
   | "comparison_table"
   | "process_timeline"
   | "architecture_stack"
+  | "smart_diagram"
   | "screenshot_showcase"
   | "split_media_text"
   | "closing_cta";
+
+export type DiagramKind =
+  | "cycle_loop"
+  | "hub_orbit"
+  | "quadrant_2x2"
+  | "pyramid_tiers"
+  | "funnel_stages"
+  | "chevron_flow"
+  | "venn_synergy"
+  | "tree_decomposition";
+
+export interface DiagramNode {
+  badge: string;
+  title: string;
+  detail: string;
+  metric: string;
+}
+
+export interface DiagramSpec {
+  kind: DiagramKind;
+  center_title: string;
+  center_subtitle: string;
+  x_axis_left: string;
+  x_axis_right: string;
+  y_axis_bottom: string;
+  y_axis_top: string;
+  nodes: DiagramNode[];
+}
 
 export interface TemplateArchLayer {
   badge: string;
@@ -290,6 +319,7 @@ export interface TemplateSlideSpec {
     steps: { step: string; title: string; detail: string }[];
     layers?: TemplateArchLayer[];
     side_pillars?: string[];
+    diagram?: DiagramSpec | null;
     screenshots?: TemplateScreenshotItem[];
     illustration: {
       enabled: boolean;
