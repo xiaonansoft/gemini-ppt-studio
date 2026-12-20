@@ -55,6 +55,11 @@ import { ExportModal } from "./ExportModal";
 import { ReviewShareModal } from "./ReviewShareModal";
 import { SkillInspectorModal } from "./SkillInspectorModal";
 import { SlideStudioModal } from "./SlideStudioModal";
+import {
+  TemplateSlideThumb,
+  inferClientTemplateSpec,
+  isVisualHeroPage,
+} from "./TemplateSlideRenderer";
 
 const RENDER_MODE_LABELS: Record<RenderMode, string> = {
   auto: "智能路由（推荐 · 自动选最优分层）",
@@ -118,6 +123,7 @@ export const DeckWorkspace: React.FC<Props> = ({
   const [brandKitOpen, setBrandKitOpen] = useState(false);
   const [skillInspectorOpen, setSkillInspectorOpen] = useState(false);
   const [studioPageId, setStudioPageId] = useState<string | null>(null);
+  const [studioInitialMode, setStudioInitialMode] = useState<"view" | "template">("view");
   const [studioSeedInstruction, setStudioSeedInstruction] = useState<string>("");
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewInitialPageId, setReviewInitialPageId] = useState<string | null>(null);
@@ -690,6 +696,12 @@ export const DeckWorkspace: React.FC<Props> = ({
   const promptSkills = meta.prompt_skills || [];
   const activeProjectSkill =
     promptSkills.find((s) => s.id === (candidateTrialOptions().prompt_skill_id || "")) || null;
+  const pendingVisualHeroIds = project.pages
+    .filter((p, idx) => !p.generated_image_url && isVisualHeroPage(p, idx))
+    .map((p) => p.id);
+  const nativeInstantReadyCount = project.pages.filter(
+    (p, idx) => !p.generated_image_url && p.type === "text" && !isVisualHeroPage(p, idx)
+  ).length;
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 px-5 py-5">
@@ -717,6 +729,11 @@ export const DeckWorkspace: React.FC<Props> = ({
               <span>共 {project.pages.length} 页</span>
               <span>·</span>
               <span className="font-bold text-emerald-700">已成图 {generatedCount}/{project.pages.length}</span>
+              {nativeInstantReadyCount > 0 && (
+                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200/80">
+                  ⚡ {nativeInstantReadyCount} 页原生版式秒出就绪
+                </span>
+              )}
               {activeProjectSkill && (
                 <>
                   <span>·</span>
@@ -805,20 +822,49 @@ export const DeckWorkspace: React.FC<Props> = ({
               </button>
             ) : null}
 
-            {/* Step 2: Primary Generate CTA */}
-            <button
-              type="button"
-              disabled={isJobRunning || project.pages.length === 0}
-              onClick={() => (pendingCount > 0 ? handleGenerate(undefined, false) : handleGenerateAllWithCurrent())}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {isJobRunning && displayJobKind === "generate" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5 fill-current" />
-              )}
-              {pendingCount > 0 ? `生成全部 (${pendingCount}页)` : "重新生成全套"}
-            </button>
+            {/* Step 2: 80/20 Smart Generate CTA (Visual Hero Pages first, Full Raster optional) */}
+            {pendingCount > 0 && pendingVisualHeroIds.length > 0 && pendingVisualHeroIds.length < pendingCount ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isJobRunning}
+                  onClick={() => handleGenerate(pendingVisualHeroIds, false)}
+                  title={`仅对封面与 2.5D 立体插画等重点视觉页调用 AI 生图，其余 ${pendingCount - pendingVisualHeroIds.length} 页直接走 0-Token 原生版式直出，省时且零残影`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {isJobRunning && displayJobKind === "generate" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  智能精绘重点页 ({pendingVisualHeroIds.length}页)
+                </button>
+                <button
+                  type="button"
+                  disabled={isJobRunning}
+                  onClick={() => handleGenerate(undefined, false)}
+                  title="将所有未生图页面（含常规目录/表格/文本页）全部调用 AI 生图"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                >
+                  <Play className="h-3 w-3" />
+                  全量生图 ({pendingCount}页)
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isJobRunning || project.pages.length === 0}
+                onClick={() => (pendingCount > 0 ? handleGenerate(undefined, false) : handleGenerateAllWithCurrent())}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {isJobRunning && displayJobKind === "generate" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                )}
+                {pendingCount > 0 ? `生成全部 (${pendingCount}页)` : "重新生成全套"}
+              </button>
+            )}
 
             {/* Only show explicit "全部重新生成" secondary button once partial pilot pages exist */}
             {generatedCount > 0 && pendingCount > 0 && (
@@ -1076,6 +1122,7 @@ export const DeckWorkspace: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           setStudioSeedInstruction("");
+                          setStudioInitialMode("template");
                           setStudioPageId(p.page_id);
                         }}
                         className="shrink-0 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
@@ -1177,6 +1224,8 @@ export const DeckWorkspace: React.FC<Props> = ({
               index={idx}
               total={project.pages.length}
               roles={meta.page_roles}
+              palette={candidateTrialOptions().color_palette}
+              aspectRatio={candidateTrialOptions().aspect_ratio}
               disabled={isJobRunning}
               onDragHandleStart={() => setDraggedPageId(page.id)}
               onDragHandleEnd={() => {
@@ -1191,6 +1240,12 @@ export const DeckWorkspace: React.FC<Props> = ({
               onGenerateSingle={() => handleGenerate([page.id], true)}
               onOpenStudio={() => {
                 setStudioSeedInstruction("");
+                setStudioInitialMode("view");
+                setStudioPageId(page.id);
+              }}
+              onOpenTemplateStudio={() => {
+                setStudioSeedInstruction("");
+                setStudioInitialMode("template");
                 setStudioPageId(page.id);
               }}
               onOpenReview={() => {
@@ -1840,6 +1895,7 @@ export const DeckWorkspace: React.FC<Props> = ({
           slideIndex={studioSlideIndex}
           totalSlides={project.pages.length}
           initialInstruction={studioSeedInstruction}
+          initialMode={studioInitialMode}
           curatedPalettes={meta.curated_palettes}
           onNavigateSlide={(nextIdx) => {
             if (nextIdx >= 0 && nextIdx < project.pages.length) {
@@ -1850,6 +1906,7 @@ export const DeckWorkspace: React.FC<Props> = ({
           onClose={() => {
             setStudioPageId(null);
             setStudioSeedInstruction("");
+            setStudioInitialMode("view");
           }}
           onProjectUpdated={onProjectUpdated}
           onNotify={onNotify}
@@ -1909,6 +1966,8 @@ interface RowProps {
   index: number;
   total: number;
   roles: PageRole[];
+  palette?: ColorPalette;
+  aspectRatio?: string;
   disabled: boolean;
   onDragHandleStart: () => void;
   onDragHandleEnd: () => void;
@@ -1927,6 +1986,7 @@ interface RowProps {
   onDelete: () => void;
   onGenerateSingle: () => void;
   onOpenStudio: () => void;
+  onOpenTemplateStudio: () => void;
   onOpenReview: () => void;
   onUploadAsset: (file: File) => void;
   onDeleteAsset: (assetIndex: number) => void;
@@ -1939,6 +1999,8 @@ const SlideRowCard: React.FC<RowProps> = ({
   index,
   total,
   roles,
+  palette,
+  aspectRatio,
   disabled,
   onDragHandleStart,
   onDragHandleEnd,
@@ -1949,6 +2011,7 @@ const SlideRowCard: React.FC<RowProps> = ({
   onDelete,
   onGenerateSingle,
   onOpenStudio,
+  onOpenTemplateStudio,
   onOpenReview,
   onUploadAsset,
   onDeleteAsset,
@@ -2393,6 +2456,17 @@ const SlideRowCard: React.FC<RowProps> = ({
                 🔷 原生矢量
               </span>
             )}
+            {!page.generated_image_url && page.type === "text" && (
+              isVisualHeroPage(page, index) ? (
+                <span className="rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                  🎨 重点视觉页 · 建议 AI 精绘
+                </span>
+              ) : (
+                <span className="rounded-md bg-emerald-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                  ⚡ 原生版式就绪 (0 Token)
+                </span>
+              )
+            )}
           </div>
 
           {page.generated_image_url ? (
@@ -2422,6 +2496,34 @@ const SlideRowCard: React.FC<RowProps> = ({
                 </button>
               </div>
             </>
+          ) : page.type === "text" ? (
+            <>
+              <TemplateSlideThumb
+                spec={inferClientTemplateSpec(page, index, title, content)}
+                palette={palette}
+                aspectRatio={aspectRatio}
+                pageNum={index + 1}
+                onClick={onOpenTemplateStudio}
+              />
+              <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-slate-950/85 via-slate-950/55 to-transparent p-2 opacity-0 transition group-hover:opacity-100">
+                <button
+                  type="button"
+                  onClick={onOpenTemplateStudio}
+                  className="flex-1 rounded-lg bg-white/95 py-1.5 text-[11px] font-bold text-slate-900 shadow-xs hover:bg-white"
+                >
+                  模板直编
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={onGenerateSingle}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-500 disabled:opacity-45"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  AI 精绘
+                </button>
+              </div>
+            </>
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
               <ImageIcon className="h-7 w-7 text-slate-300" />
@@ -2432,7 +2534,7 @@ const SlideRowCard: React.FC<RowProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-45"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                生成此页
+                美化原稿
               </button>
             </div>
           )}

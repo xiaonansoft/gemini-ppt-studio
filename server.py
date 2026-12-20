@@ -248,9 +248,13 @@ def _serialize_project(project: Project, store: ProjectStore) -> dict[str, Any]:
         if page.get("reconstruct_spec"):
             page["has_reconstruct"] = True
         if page.get("template_spec") and isinstance(page["template_spec"], dict):
-            illus = (page["template_spec"].get("slots") or {}).get("illustration")
+            slots_obj = page["template_spec"].get("slots") or {}
+            illus = slots_obj.get("illustration")
             if isinstance(illus, dict) and illus.get("asset_path"):
                 illus["asset_url"] = store.to_media_url(illus["asset_path"])
+            for sc in slots_obj.get("screenshots") or []:
+                if isinstance(sc, dict) and sc.get("asset_path"):
+                    sc["asset_url"] = store.to_media_url(sc["asset_path"])
         if page.get("hybrid_spec") and isinstance(page["hybrid_spec"], dict):
             for illus in page["hybrid_spec"].get("illustrations", []):
                 if isinstance(illus, dict) and illus.get("rgba_path"):

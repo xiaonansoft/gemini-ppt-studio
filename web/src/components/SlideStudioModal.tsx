@@ -40,6 +40,7 @@ interface Props {
   slideIndex?: number;
   totalSlides?: number;
   initialInstruction?: string;
+  initialMode?: ToolMode;
   curatedPalettes: CuratedPalette[];
   onNavigateSlide?: (nextIndex: number) => void;
   onClose: () => void;
@@ -64,6 +65,7 @@ export const SlideStudioModal: React.FC<Props> = ({
   slideIndex = 0,
   totalSlides = 1,
   initialInstruction = "",
+  initialMode = "view",
   curatedPalettes,
   onNavigateSlide,
   onClose,
@@ -72,7 +74,7 @@ export const SlideStudioModal: React.FC<Props> = ({
   onExportSingleEditable,
   onExportSingleNativeLayered,
 }) => {
-  const [mode, setMode] = useState<ToolMode>("view");
+  const [mode, setMode] = useState<ToolMode>(initialMode);
   const [holdingCompare, setHoldingCompare] = useState(false);
   const [brushSize, setBrushSize] = useState(36);
   const [instruction, setInstruction] = useState(initialInstruction);
@@ -114,6 +116,12 @@ export const SlideStudioModal: React.FC<Props> = ({
   useEffect(() => {
     if (initialInstruction) setInstruction(initialInstruction);
   }, [initialInstruction]);
+
+  useEffect(() => {
+    if (initialMode === "template" || (!slide.generated_image_url && slide.type === "text" && mode === "template")) {
+      handleOpenTemplate();
+    }
+  }, [slide.id, initialMode]);
 
   const handleRollbackVersion = async (versionId: string) => {
     setBusy("rollback");

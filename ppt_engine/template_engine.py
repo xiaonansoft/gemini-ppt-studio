@@ -46,6 +46,8 @@ LayoutId = Literal[
     "kpi_cards_3",
     "comparison_table",
     "process_timeline",
+    "architecture_stack",
+    "screenshot_showcase",
     "split_media_text",
     "closing_cta",
 ]
@@ -61,6 +63,8 @@ LAYOUT_CATALOG: list[dict[str, str]] = [
     {"id": "kpi_cards_3", "name": "KPI 指标卡", "desc": "2~4 张核心数据卡片（大数字 + 标签 + 说明）"},
     {"id": "comparison_table", "name": "原生对比表", "desc": "真·原生 PPT 表格 + 底部结论条"},
     {"id": "process_timeline", "name": "流程时间轴", "desc": "3~5 步横向节点连线 + 要点说明"},
+    {"id": "architecture_stack", "name": "多层总体架构图", "desc": "3~6 层水平技术架构栈 + 模块积木 + 右侧纵贯保障柱"},
+    {"id": "screenshot_showcase", "name": "真实截图样机页", "desc": "浏览器/指挥大屏样机框无损直嵌真实截图 + 右侧亮点标注"},
     {"id": "split_media_text", "name": "图文分栏页", "desc": "左图右文/左文右图（无图自动折叠为全宽卡片）"},
     {"id": "closing_cta", "name": "结束致谢页", "desc": "行动建议/请批事项 + 致谢收尾"},
 ]
@@ -102,11 +106,26 @@ class TemplateIllustrationSlot(BaseModel):
     asset_url: Optional[str] = None
 
 
+class TemplateArchLayer(BaseModel):
+    badge: str = ""
+    name: str = ""
+    modules: list[str] = Field(default_factory=list)
+
+
+class TemplateScreenshotItem(BaseModel):
+    caption: str = ""
+    asset_path: Optional[str] = None
+    asset_url: Optional[str] = None
+
+
 class TemplateSlots(BaseModel):
     cards: list[TemplateCardItem] = Field(default_factory=list)
     bullets: list[str] = Field(default_factory=list)
     table: TemplateTableData = Field(default_factory=TemplateTableData)
     steps: list[TemplateStepItem] = Field(default_factory=list)
+    layers: list[TemplateArchLayer] = Field(default_factory=list)
+    side_pillars: list[str] = Field(default_factory=list)
+    screenshots: list[TemplateScreenshotItem] = Field(default_factory=list)
     illustration: TemplateIllustrationSlot = Field(default_factory=TemplateIllustrationSlot)
     meta_line: str = ""
     section_num: str = "01"
@@ -280,6 +299,14 @@ def audit_template_spec(
             warnings.append(f"表格列数超过 6 列（当前 {len(spec.slots.table.headers)} 列），窄屏可能显得拥挤。")
         if len(spec.slots.table.rows) > 7:
             warnings.append(f"表格行数超过 7 行（当前 {len(spec.slots.table.rows)} 行），建议拆分为两页。")
+    if spec.layout_id == "architecture_stack":
+        if len(spec.slots.layers) > 6:
+            warnings.append(f"架构层数超过 6 层（当前 {len(spec.slots.layers)} 层），建议合并相邻技术层级。")
+        crowded_layers = [ly.name for ly in spec.slots.layers if len(ly.modules) > 6]
+        if crowded_layers:
+            warnings.append(f"架构层（{', '.join(crowded_layers[:2])}）模块数超过 6 个，建议精简核心子模块。")
+    if spec.layout_id == "screenshot_showcase" and len(spec.slots.screenshots) > 4:
+        warnings.append(f"单页截图超过 4 张（当前 {len(spec.slots.screenshots)} 张），将仅展示前 4 张。")
     if spec.slots.illustration.enabled:
         ap = spec.slots.illustration.asset_path
         if not ap or not Path(ap).is_file():
@@ -378,7 +405,13 @@ def auto_fix_slide_overflow(
             split_suggested = True
             actions.append("表格行列较多，已启用紧凑字号（>=11pt），建议拆分为两页")
 
-    # 6. Check high text density for split suggestion
+    # 6. Check high text density & architecture layer hygiene
+    if fixed.layout_id == "architecture_stack":
+        if not fixed.slots.layers and fixed.slots.bullets:
+            fixed.slots.layers = _bullets_to_arch_layers(fixed.slots.bullets)
+            actions.append("架构页缺少分层定义，已从要点自动构建分层积木")
+        if len(fixed.slots.layers) > 6:
+            split_suggested = True
     if fixed.layout_id == "toc_grid" and len(fixed.slots.steps) > 6:
         split_suggested = True
 
@@ -454,6 +487,94 @@ def _extract_cards_from_bullets(bullets: list[str]) -> list[TemplateCardItem]:
     return cards
 
 
+def _bullets_to_arch_layers(bullets: list[str]) -> list[TemplateArchLayer]:
+    layers: list[TemplateArchLayer] = []
+    for idx, b in enumerate(bullets[:6]):
+        parts = re.split(r"[：:|｜]\s*", b, maxsplit=1)
+        if len(parts) > 1:
+            raw_name = parts[0].strip()
+            raw_mods = parts[1].strip()
+        else:
+            raw_name = f"第 {idx + 1} 层"
+            raw_mods = b.strip()
+        mods = [
+            m.strip()
+            for m in re.split(r"\s*(?:\+|、|，|,|/|；|;|·)\s*", raw_mods)
+            if m.strip()
+        ]
+        if not mods and raw_mods:
+            mods = [raw_mods[:24]]
+        layers.append(
+            TemplateArchLayer(
+                badge=f"L{len(bullets[:6]) - idx}",
+                name=raw_name[:14],
+                modules=mods[:6],
+            )
+        )
+    return layers
+
+
+def _try_infer_architecture_stack(
+    title: str,
+    custom_prompt: str,
+    bullets: list[str],
+    table: Optional[TemplateTableData],
+) -> Optional[tuple[list[TemplateArchLayer], list[str], str]]:
+    """Detect multi-layer system/technical architecture slides and extract structured layers."""
+    combined_hdr = f"{title}\n{custom_prompt}"
+    has_arch_title = bool(
+        re.search(r"总体架构|技术架构|系统架构|分层架构|平台架构|功能架构|[三四五六]层(?:协同|架构|体系)|云边端", combined_hdr)
+    )
+    layer_line_hits = sum(
+        1
+        for b in bullets
+        if re.match(r"^(?:L\d+\s*)?[\u4e00-\u9fa5A-Za-z0-9\-]{1,10}层\s*[：:|｜]", b)
+    )
+
+    # Case A: Markdown table explicitly listing architecture layers (`层级 | 组成模块`)
+    if table is not None and has_arch_title and table.headers:
+        first_hdr = table.headers[0]
+        if re.search(r"层|架构|level|layer", first_hdr, re.I) and 3 <= len(table.rows) <= 6:
+            layers: list[TemplateArchLayer] = []
+            for ri, row in enumerate(table.rows):
+                lname = (row[0] if row else "").strip() or f"层级 {ri + 1}"
+                rest = " + ".join(c.strip() for c in row[1:] if c.strip())
+                mods = [
+                    m.strip()
+                    for m in re.split(r"\s*(?:\+|、|，|,|；|;)\s*", rest)
+                    if m.strip()
+                ]
+                layers.append(
+                    TemplateArchLayer(
+                        badge=f"L{len(table.rows) - ri}",
+                        name=lname[:14],
+                        modules=(mods or [rest[:28] or lname])[:6],
+                    )
+                )
+            callout = bullets[0] if bullets else ""
+            return layers, [], callout
+
+    if table is not None:
+        return None
+
+    # Case B: Bullet list describing >=3 architecture layers
+    if layer_line_hits >= 3 or (has_arch_title and len(bullets) >= 3):
+        pillar_lines: list[str] = []
+        core_bullets: list[str] = []
+        callout = ""
+        for b in bullets:
+            if re.match(r"^(?:纵贯|贯穿|侧边保障|保障体系)\s*[：:]", b):
+                raw_p = re.split(r"[：:]\s*", b, maxsplit=1)[1]
+                pillar_lines.extend(x.strip()[:16] for x in re.split(r"[、，,+＋/；;]", raw_p) if x.strip())
+            elif re.match(r"^(?:总结|贯通|闭环|核心逻辑|说明)\s*[：:]", b) and len(core_bullets) >= 3:
+                callout = b
+            else:
+                core_bullets.append(b)
+        if len(core_bullets) >= 3:
+            return _bullets_to_arch_layers(core_bullets), pillar_lines[:2], callout
+    return None
+
+
 def infer_template_spec_from_slide(
     slide: SlideCard,
     *,
@@ -467,17 +588,25 @@ def infer_template_spec_from_slide(
     bullets = _clean_bullets(content)
     table = _parse_markdown_table(content)
 
-    # Pick illustration if slide already has a local image/asset or explicit transparent prompt
-    asset_path: Optional[str] = None
-    if slide.asset_paths:
-        for ap in slide.asset_paths:
-            if ap and Path(ap).exists():
-                asset_path = ap
-                break
-    elif slide.extracted_assets:
-        for ea in slide.extracted_assets:
-            if ea.enabled and ea.cropped_path and Path(ea.cropped_path).exists():
-                asset_path = ea.cropped_path
+    # Pick illustration / screenshots if slide already has local assets, hybrid RGBA cutout, or explicit prompt
+    valid_user_assets: list[str] = [
+        ap for ap in (slide.asset_paths or []) if ap and Path(ap).exists()
+    ]
+    valid_extracted_assets: list[tuple[str, str]] = [
+        (ea.cropped_path, ea.label or ea.type_label)
+        for ea in (slide.extracted_assets or [])
+        if ea.enabled and ea.cropped_path and Path(ea.cropped_path).exists()
+    ]
+    asset_path: Optional[str] = (
+        valid_user_assets[0]
+        if valid_user_assets
+        else (valid_extracted_assets[0][0] if valid_extracted_assets else None)
+    )
+    if asset_path is None and isinstance(slide.hybrid_spec, dict):
+        for illus in slide.hybrid_spec.get("illustrations") or []:
+            hp = illus.get("image_path") if isinstance(illus, dict) else None
+            if hp and Path(str(hp)).exists():
+                asset_path = str(hp)
                 break
     trans_prompt = (slide.layer_plan.transparent_asset_prompt if slide.layer_plan else "") or ""
 
@@ -535,6 +664,23 @@ def infer_template_spec_from_slide(
             speaker_notes=slide.speaker_notes or "",
         )
 
+    # Solution Layout A: Multi-Layer System Architecture Stack (before generic table/bullets when no 2.5D cutout file)
+    if not valid_user_assets and not valid_extracted_assets:
+        arch_hit = _try_infer_architecture_stack(title, slide.custom_prompt or "", bullets, table)
+        if arch_hit is not None:
+            arch_layers, arch_pillars, arch_callout = arch_hit
+            return TemplateSlideSpec(
+                layout_id="architecture_stack",
+                theme_id=theme_id,
+                header=TemplateHeader(kicker="ARCHITECTURE", title=title, subtitle=""),
+                slots=TemplateSlots(
+                    layers=arch_layers,
+                    side_pillars=arch_pillars,
+                    callout=arch_callout,
+                ),
+                speaker_notes=slide.speaker_notes or "",
+            )
+
     if table is not None:
         callout = bullets[0] if bullets else ""
         return TemplateSlideSpec(
@@ -542,6 +688,35 @@ def infer_template_spec_from_slide(
             theme_id=theme_id,
             header=TemplateHeader(kicker="对比分析", title=title, subtitle=""),
             slots=TemplateSlots(table=table, callout=callout),
+            speaker_notes=slide.speaker_notes or "",
+        )
+
+    # Solution Layout B: Real UI / Dashboard Screenshot Showcase Mockup
+    is_ui_showcase_intent = bool(
+        re.search(
+            r"界面展示|平台展示|系统截图|界面截图|大屏展示|监控平台|软件界面|看板展示|工作台展示|样机|UI\s*展示|dashboard",
+            f"{title}\n{slide.custom_prompt or ''}",
+            re.I,
+        )
+    )
+    if len(valid_user_assets) >= 2 or (is_ui_showcase_intent and (valid_user_assets or valid_extracted_assets or not trans_prompt)):
+        sc_items: list[TemplateScreenshotItem] = [
+            TemplateScreenshotItem(caption=f"系统画面 {i + 1}", asset_path=ap)
+            for i, ap in enumerate(valid_user_assets[:4])
+        ]
+        if not sc_items and valid_extracted_assets:
+            sc_items = [
+                TemplateScreenshotItem(caption=lbl[:18], asset_path=cp)
+                for cp, lbl in valid_extracted_assets[:4]
+            ]
+        return TemplateSlideSpec(
+            layout_id="screenshot_showcase",
+            theme_id=theme_id,
+            header=TemplateHeader(kicker="SYSTEM SHOWCASE", title=title, subtitle=""),
+            slots=TemplateSlots(
+                screenshots=sc_items,
+                bullets=bullets[:4] or ["核心业务实时可视化与闭环追踪"],
+            ),
             speaker_notes=slide.speaker_notes or "",
         )
 
@@ -1203,7 +1378,269 @@ def render_template_slide_to_pptx(
             )
         return stats
 
-    # 8. Split Media + Text (gracefully collapses to full-width cards when no image!)
+    # 8. Multi-Layer System Architecture Stack (3~6 horizontal bands + module chips + optional side pillars)
+    if layout == "architecture_stack":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        layers = spec.slots.layers[:6] or _bullets_to_arch_layers(spec.slots.bullets or ["核心业务层：应用模块 A + 应用模块 B"])
+        pillars = [p.strip() for p in spec.slots.side_pillars[:2] if p.strip()]
+        has_callout = bool(spec.slots.callout.strip())
+        callout_reserve = 0.68 if has_callout else 0.0
+        avail_h = max(2.2, slide_h_in - body_y - 0.78 - callout_reserve)
+
+        pillar_w = 0.82
+        pillar_gap = 0.16
+        pillars_total_w = len(pillars) * (pillar_w + pillar_gap) if pillars else 0.0
+        stack_w = content_w - pillars_total_w
+
+        n_ly = max(1, len(layers))
+        row_gap = 0.12 if n_ly <= 5 else 0.09
+        row_h = max(0.54, (avail_h - row_gap * (n_ly - 1)) / n_ly)
+        label_w = min(2.35, stack_w * 0.22)
+
+        for li, ly in enumerate(layers):
+            ry = body_y + 0.06 + li * (row_h + row_gap)
+            hdr_fill = tokens["main"] if li % 2 == 0 else _mix_hex(tokens["main"], tokens["accent"], 0.45)
+            _add_rect(slide_obj, margin_x, ry, label_w, row_h, fill_hex=hdr_fill, rounded=True, radius=0.10)
+            lbl_txt = f"{ly.badge}  {ly.name}".strip() if ly.badge else (ly.name or f"层级 {li + 1}")
+            _add_text(
+                slide_obj,
+                margin_x + 0.12,
+                ry + 0.04,
+                label_w - 0.24,
+                row_h - 0.08,
+                lbl_txt,
+                font_face=font_face,
+                size_pt=13.5,
+                color_hex=tokens["on_main"],
+                bold=True,
+                align=PP_ALIGN.CENTER,
+                valign=MSO_ANCHOR.MIDDLE,
+                auto_shrink_min=MIN_BODY_PT,
+            )
+
+            band_x = margin_x + label_w + 0.14
+            band_w = stack_w - label_w - 0.14
+            _add_rect(
+                slide_obj,
+                band_x,
+                ry,
+                band_w,
+                row_h,
+                fill_hex=tokens["card"],
+                border_hex=tokens["border"],
+                rounded=True,
+                radius=0.06,
+            )
+
+            mods = [m for m in ly.modules[:6] if m.strip()] or [ly.name or "核心模块"]
+            n_m = len(mods)
+            m_pad = 0.12
+            m_gap = 0.12
+            mod_w = max(0.8, (band_w - 2 * m_pad - m_gap * (n_m - 1)) / n_m)
+            mod_h = max(0.34, row_h - 0.18)
+            mod_fill = "#FFFFFF" if not tokens["dark"] else tokens["card_alt"]
+            for mi, mod_txt in enumerate(mods):
+                mx = band_x + m_pad + mi * (mod_w + m_gap)
+                my = ry + (row_h - mod_h) / 2.0
+                _add_rect(
+                    slide_obj,
+                    mx,
+                    my,
+                    mod_w,
+                    mod_h,
+                    fill_hex=mod_fill,
+                    border_hex=tokens["border"],
+                    rounded=True,
+                    radius=0.10,
+                )
+                _add_text(
+                    slide_obj,
+                    mx + 0.08,
+                    my + 0.03,
+                    mod_w - 0.16,
+                    mod_h - 0.06,
+                    mod_txt,
+                    font_face=font_face,
+                    size_pt=12.0,
+                    color_hex=tokens["ink"],
+                    bold=True,
+                    align=PP_ALIGN.CENTER,
+                    valign=MSO_ANCHOR.MIDDLE,
+                    auto_shrink_min=MIN_BODY_PT,
+                )
+
+        # Optional right-hand vertical governance/security pillars
+        stack_total_h = n_ly * row_h + (n_ly - 1) * row_gap
+        for pi, p_txt in enumerate(pillars):
+            px = margin_x + stack_w + pillar_gap + pi * (pillar_w + pillar_gap)
+            py = body_y + 0.06
+            _add_rect(
+                slide_obj,
+                px,
+                py,
+                pillar_w,
+                stack_total_h,
+                fill_hex=tokens["subtle_main"],
+                border_hex=tokens["accent"],
+                rounded=True,
+                radius=0.08,
+            )
+            stacked_chars = "\n".join(list(p_txt[:10])) if len(p_txt) <= 10 else p_txt
+            _add_text(
+                slide_obj,
+                px + 0.08,
+                py + 0.14,
+                pillar_w - 0.16,
+                stack_total_h - 0.28,
+                stacked_chars,
+                font_face=font_face,
+                size_pt=12.0,
+                color_hex=tokens["main"] if not tokens["dark"] else tokens["ink"],
+                bold=True,
+                align=PP_ALIGN.CENTER,
+                valign=MSO_ANCHOR.MIDDLE,
+                auto_shrink_min=MIN_BODY_PT,
+                line_spacing=1.1,
+            )
+
+        if has_callout:
+            cy = body_y + 0.06 + stack_total_h + 0.16
+            _add_rect(slide_obj, margin_x, cy, content_w, 0.50, fill_hex=tokens["subtle_main"], rounded=True, radius=0.14)
+            _add_text(
+                slide_obj,
+                margin_x + 0.22,
+                cy,
+                content_w - 0.44,
+                0.50,
+                spec.slots.callout,
+                font_face=font_face,
+                size_pt=12.0,
+                color_hex=tokens["ink"],
+                bold=True,
+                valign=MSO_ANCHOR.MIDDLE,
+                auto_shrink_min=MIN_BODY_PT,
+            )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 9. Real System / Dashboard Screenshot Showcase Mockup Frame + Highlight Callouts
+    if layout == "screenshot_showcase":
+        body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
+        avail_h = max(2.4, slide_h_in - body_y - 0.80)
+        gap = 0.36
+        frame_w = content_w * 0.61
+        notes_w = content_w - frame_w - gap
+        frame_x = margin_x
+        frame_y = body_y + 0.08
+        notes_x = frame_x + frame_w + gap
+
+        # Sleek dark command-screen / browser window chrome
+        _add_rect(slide_obj, frame_x, frame_y, frame_w, avail_h, fill_hex="#0F172A", border_hex="#334155", border_pt=1.0, rounded=True, radius=0.04)
+        bar_h = 0.34
+        _add_rect(slide_obj, frame_x, frame_y, frame_w, bar_h, fill_hex="#1E293B", rounded=False)
+        for di, dot_hex in enumerate(("#EF4444", "#F59E0B", "#10B981")):
+            dot = slide_obj.shapes.add_shape(
+                MSO_SHAPE.OVAL,
+                Inches(frame_x + 0.16 + di * 0.18),
+                Inches(frame_y + 0.11),
+                Inches(0.11),
+                Inches(0.11),
+            )
+            dot.fill.solid()
+            dot.fill.fore_color.rgb = _rgb(dot_hex)
+            dot.line.fill.background()
+        _add_text(
+            slide_obj,
+            frame_x + 0.78,
+            frame_y + 0.03,
+            frame_w - 1.0,
+            bar_h - 0.06,
+            spec.header.kicker or "LIVE SYSTEM INTERFACE",
+            font_face=font_face,
+            size_pt=11.0,
+            color_hex="#94A3B8",
+            bold=True,
+            valign=MSO_ANCHOR.MIDDLE,
+        )
+
+        vp_x = frame_x + 0.14
+        vp_y = frame_y + bar_h + 0.12
+        vp_w = frame_w - 0.28
+        vp_h = avail_h - bar_h - 0.24
+
+        loaded_shots: list[tuple[bytes, int, int, str]] = []
+        for sc in spec.slots.screenshots[:4]:
+            info = _try_load_valid_image(sc.asset_path)
+            if info:
+                loaded_shots.append((info[0], info[1], info[2], sc.caption))
+        if not loaded_shots and spec.slots.illustration.enabled:
+            info = _try_load_valid_image(spec.slots.illustration.asset_path)
+            if info:
+                loaded_shots.append((info[0], info[1], info[2], ""))
+
+        if loaded_shots:
+            stats["has_illustration"] = True
+            if len(loaded_shots) == 1:
+                raw, iw, ih, _ = loaded_shots[0]
+                _place_image_contain(slide_obj, raw, iw, ih, vp_x, vp_y, vp_w, vp_h)
+            else:
+                cols = 2
+                rows = 1 if len(loaded_shots) == 2 else 2
+                cell_gap = 0.12
+                cw = (vp_w - cell_gap * (cols - 1)) / cols
+                ch = (vp_h - cell_gap * (rows - 1)) / rows
+                for si, (raw, iw, ih, _) in enumerate(loaded_shots[:4]):
+                    ci = si % cols
+                    ri = si // cols
+                    cx = vp_x + ci * (cw + cell_gap)
+                    cy = vp_y + ri * (ch + cell_gap)
+                    _add_rect(slide_obj, cx, cy, cw, ch, fill_hex="#1E293B", rounded=True, radius=0.05)
+                    _place_image_contain(slide_obj, raw, iw, ih, cx + 0.05, cy + 0.05, cw - 0.10, ch - 0.10)
+        else:
+            _add_rect(slide_obj, vp_x, vp_y, vp_w, vp_h, fill_hex="#1E293B", border_hex="#334155", rounded=True, radius=0.04)
+            _add_text(
+                slide_obj,
+                vp_x + 0.3,
+                vp_y + 0.3,
+                vp_w - 0.6,
+                vp_h - 0.6,
+                "真实系统界面 / 监控大屏样机槽位\n（上传截图后 100% 原分辨率无损直嵌）",
+                font_face=font_face,
+                size_pt=13.0,
+                color_hex="#94A3B8",
+                bold=True,
+                align=PP_ALIGN.CENTER,
+                valign=MSO_ANCHOR.MIDDLE,
+            )
+
+        highlights = spec.slots.bullets[:4] or [
+            f"{c.label}：{c.detail}".strip("：") for c in spec.slots.cards[:4]
+        ] or ["请补充本界面对应的业务亮点与操作价值"]
+        nh = len(highlights)
+        h_gap = 0.16
+        card_h = min(1.22, max(0.62, (avail_h - h_gap * (nh - 1)) / nh))
+        for hi, h_txt in enumerate(highlights):
+            hy = frame_y + hi * (card_h + h_gap)
+            _add_rect(slide_obj, notes_x, hy, notes_w, card_h, fill_hex=tokens["card"], border_hex=tokens["border"], rounded=True, radius=0.08)
+            _add_rect(slide_obj, notes_x, hy + 0.14, 0.08, card_h - 0.28, fill_hex=tokens["accent"] if hi == 0 else tokens["main"])
+            _add_text(
+                slide_obj,
+                notes_x + 0.24,
+                hy + 0.06,
+                notes_w - 0.38,
+                card_h - 0.12,
+                h_txt,
+                font_face=font_face,
+                size_pt=13.5,
+                color_hex=tokens["ink"],
+                valign=MSO_ANCHOR.MIDDLE,
+                auto_shrink_min=MIN_BODY_PT,
+                line_spacing=1.25,
+            )
+        _render_footer(slide_obj, spec.footer_note, tokens, font_face=font_face, w_in=slide_w_in, h_in=slide_h_in, margin_x=margin_x, page_num=page_num)
+        return stats
+
+    # 10. Split Media + Text (gracefully collapses to full-width cards when no image!)
     body_y = _render_standard_header(slide_obj, spec, tokens, font_face=font_face, w_in=slide_w_in, margin_x=margin_x)
     img_info = _try_load_valid_image(spec.slots.illustration.asset_path) if spec.slots.illustration.enabled else None
     avail_h = slide_h_in - body_y - 0.78
@@ -1265,6 +1702,27 @@ def export_template_deck_pptx(
 
     notes_list: list[str] = []
     for idx, slide in enumerate(slides):
+        slide_obj = prs.slides.add_slide(blank)
+        # Preserve already-generated 2.5D Hybrid RGBA slides natively when user hasn't overridden template_spec!
+        if (
+            not (specs_override and slide.id in specs_override)
+            and not slide.template_spec
+            and isinstance(slide.hybrid_spec, dict)
+            and slide.hybrid_spec
+        ):
+            from .hybrid_composer import add_hybrid_slide_to_pptx
+
+            add_hybrid_slide_to_pptx(
+                slide_obj,
+                slide.hybrid_spec,
+                palette=palette,
+                slide_w_in=w_in,
+                slide_h_in=h_in,
+                font_face=face,
+            )
+            notes_list.append(slide.speaker_notes or "")
+            continue
+
         if specs_override and slide.id in specs_override:
             spec = specs_override[slide.id]
         elif slide.template_spec:
@@ -1272,7 +1730,6 @@ def export_template_deck_pptx(
         else:
             spec = infer_template_spec_from_slide(slide, page_index=idx)
 
-        slide_obj = prs.slides.add_slide(blank)
         render_template_slide_to_pptx(
             slide_obj,
             spec,

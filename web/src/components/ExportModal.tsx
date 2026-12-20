@@ -129,7 +129,7 @@ export const ExportModal: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  直接使用 8 套商业版式生成原生形状、表格与文本框，在 PowerPoint / WPS 里点击即改，不消耗生图 Token。
+                  采用 10 套商业与解决方案版式（含多层总体架构栈、真实系统截图样机与已生成的 2.5D 透明分层页）直出 100% 原生形状、表格与文本框，零残影、点击即改。
                 </p>
               </div>
             </button>

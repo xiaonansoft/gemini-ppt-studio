@@ -258,8 +258,22 @@ export type TemplateLayoutId =
   | "kpi_cards_3"
   | "comparison_table"
   | "process_timeline"
+  | "architecture_stack"
+  | "screenshot_showcase"
   | "split_media_text"
   | "closing_cta";
+
+export interface TemplateArchLayer {
+  badge: string;
+  name: string;
+  modules: string[];
+}
+
+export interface TemplateScreenshotItem {
+  caption: string;
+  asset_path?: string | null;
+  asset_url?: string | null;
+}
 
 export interface TemplateSlideSpec {
   layout_id: TemplateLayoutId;
@@ -274,6 +288,9 @@ export interface TemplateSlideSpec {
     bullets: string[];
     table: { headers: string[]; rows: string[][] };
     steps: { step: string; title: string; detail: string }[];
+    layers?: TemplateArchLayer[];
+    side_pillars?: string[];
+    screenshots?: TemplateScreenshotItem[];
     illustration: {
       enabled: boolean;
       prompt: string;

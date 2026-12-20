@@ -16,9 +16,11 @@ from ppt_engine.storage import ProjectStore
 from ppt_engine.template_engine import (
     LAYOUT_CATALOG,
     MIN_BODY_PT,
+    TemplateArchLayer,
     TemplateCardItem,
     TemplateHeader,
     TemplateIllustrationSlot,
+    TemplateScreenshotItem,
     TemplateSlideSpec,
     TemplateSlots,
     TemplateStepItem,
@@ -93,6 +95,28 @@ def _sample_specs() -> list[TemplateSlideSpec]:
             ),
         ),
         TemplateSlideSpec(
+            layout_id="architecture_stack",
+            header=TemplateHeader(kicker="ARCHITECTURE", title="总体架构：四层协同打通感知与决策"),
+            slots=TemplateSlots(
+                layers=[
+                    TemplateArchLayer(badge="L4", name="应用决策层", modules=["工单编排", "风险看板", "指挥调度"]),
+                    TemplateArchLayer(badge="L3", name="算法智能层", modules=["表计读数", "泄漏检测", "红外诊断"]),
+                    TemplateArchLayer(badge="L2", name="数字底座层", modules=["三维孪生", "视频融合", "时序数仓"]),
+                    TemplateArchLayer(badge="L1", name="立体感知层", modules=["无人机", "轮式机器人", "定点相机"]),
+                ],
+                side_pillars=["安全合规体系", "标准运维保障"],
+                callout="自下而上数据贯通，分钟级闭环",
+            ),
+        ),
+        TemplateSlideSpec(
+            layout_id="screenshot_showcase",
+            header=TemplateHeader(kicker="SYSTEM SHOWCASE", title="监控指挥大屏界面展示"),
+            slots=TemplateSlots(
+                screenshots=[],
+                bullets=["实时汇聚 14 路视频与告警热力点位", "一键派发复核任务并追踪闭环工单"],
+            ),
+        ),
+        TemplateSlideSpec(
             layout_id="split_media_text",
             header=TemplateHeader(kicker="方案", title="透明插画缺失时优雅折叠为全宽卡片"),
             slots=TemplateSlots(
@@ -111,7 +135,7 @@ def _sample_specs() -> list[TemplateSlideSpec]:
 
 def test_all_8_layouts_render_light_dark_and_ratios(tmp_path: Path):
     specs = _sample_specs()
-    assert len(specs) == len(LAYOUT_CATALOG) == 8
+    assert len(specs) == len(LAYOUT_CATALOG) == 10
 
     for theme_name, palette in [
         ("light", ColorPalette(main="#1E3A8A", secondary="#FFFFFF", accent="#0EA5E9")),
@@ -128,7 +152,7 @@ def test_all_8_layouts_render_light_dark_and_ratios(tmp_path: Path):
             assert saved.exists() and saved.stat().st_size > 0
 
             prs = Presentation(str(saved))
-            assert len(prs.slides) == 8
+            assert len(prs.slides) == 10
             # Cover has speaker notes injected
             assert "开场白备注" in prs.slides[0].notes_slide.notes_text_frame.text
             # Comparison table is a real native PPTX table
@@ -195,6 +219,41 @@ def test_infer_template_spec_and_illustration_embed(tmp_path: Path):
     stats = render_template_slide_to_pptx(sl, media, font_face="Arial")
     assert stats["has_illustration"] is True
 
+    # Architecture stack inference & rendering
+    arch = infer_template_spec_from_slide(
+        SlideCard(
+            title="总体架构：四层协同体系",
+            content=(
+                "- 应用决策层：智能调度 + 风险看板\n"
+                "- 算法分析层：视觉检测 + 多模态研判\n"
+                "- 数字底座层：三维孪生 + 时序库\n"
+                "- 立体感知层：无人机 + 巡检机器人\n"
+                "- 纵贯：安全合规体系、运维保障"
+            ),
+        ),
+        page_index=4,
+    )
+    assert arch.layout_id == "architecture_stack"
+    assert len(arch.slots.layers) == 4
+    assert len(arch.slots.side_pillars) == 2
+
+    # Screenshot showcase inference & lossless multi-image embed
+    showcase = infer_template_spec_from_slide(
+        SlideCard(
+            title="视频监控平台界面展示",
+            content="- 实时告警高亮\n- 工单闭环联动",
+            asset_paths=[str(img_path), str(img_path)],
+        ),
+        page_index=5,
+    )
+    assert showcase.layout_id == "screenshot_showcase"
+    assert len(showcase.slots.screenshots) == 2
+    sl_sc = prs.slides.add_slide(prs.slide_layouts[6])
+    sc_stats = render_template_slide_to_pptx(sl_sc, showcase, font_face="Arial")
+    assert sc_stats["has_illustration"] is True
+    pic_count = sum(1 for sh in sl_sc.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
+    assert pic_count == 2
+
 
 def test_template_api_endpoints_and_workflow_export(tmp_path: Path):
     settings = EngineSettings(gemini_api_key="test-key", data_dir=tmp_path, stagger_seconds=0.0)
@@ -204,7 +263,7 @@ def test_template_api_endpoints_and_workflow_export(tmp_path: Path):
 
     r_layouts = client.get("/api/templates/layouts")
     assert r_layouts.status_code == 200
-    assert len(r_layouts.json()["layouts"]) == 8
+    assert len(r_layouts.json()["layouts"]) == 10
 
     proj = Project(
         name="模板直出测试",
