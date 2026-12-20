@@ -173,6 +173,13 @@ class ReplaceTextReq(BaseModel):
     items: list[OCRTextItem]
 
 
+class BatchReplaceReq(BaseModel):
+    find_text: str
+    replace_text: str = ""
+    include_notes: bool = True
+    page_ids: Optional[list[str]] = None
+
+
 class EraseSelectedTextReq(BaseModel):
     item_ids: list[str]
     use_ai_inpaint: bool = False
@@ -1507,6 +1514,45 @@ def create_app(
             "project": _serialize_project(updated, store),
             "template_spec": validated.model_dump(),
             "warnings": audit_template_spec(validated),
+        }
+
+    @app.get("/api/projects/{project_id}/consistency-audit")
+    def get_project_consistency_audit(project_id: str) -> dict[str, Any]:
+        from ppt_engine.deck_consistency import build_full_consistency_report
+
+        proj = store.load_project(project_id)
+        if proj is None:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        return build_full_consistency_report(proj)
+
+    @app.post("/api/projects/{project_id}/batch-replace")
+    def run_project_batch_replace(project_id: str, req: BatchReplaceReq) -> dict[str, Any]:
+        from ppt_engine.deck_consistency import batch_replace_in_project, build_full_consistency_report
+
+        if not req.find_text.strip():
+            raise HTTPException(status_code=400, detail="请输入需要查找的原词或数字")
+
+        replace_summary: dict[str, Any] = {}
+
+        def _mut(proj: Project) -> Project:
+            nonlocal replace_summary
+            replace_summary = batch_replace_in_project(
+                proj,
+                req.find_text,
+                req.replace_text,
+                include_notes=req.include_notes,
+                page_ids=req.page_ids,
+            )
+            return proj
+
+        updated = store.mutate_project(project_id, _mut)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        return {
+            "project": _serialize_project(updated, store),
+            "affected_pages": replace_summary.get("affected_pages", []),
+            "total_replacements": replace_summary.get("total_replacements", 0),
+            "audit": build_full_consistency_report(updated),
         }
 
     @app.post("/api/projects/{project_id}/pages/{page_id}/refine")

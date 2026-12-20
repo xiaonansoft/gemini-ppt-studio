@@ -1,5 +1,6 @@
 import type {
   ColorPalette,
+  DeckConsistencyReport,
   DeckOptions,
   JobState,
   MaskedSettings,
@@ -446,5 +447,34 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ extra_hint: extraHint }),
+    }),
+
+  getConsistencyAudit: (projectId: string) =>
+    request<DeckConsistencyReport>(`/api/projects/${projectId}/consistency-audit`),
+
+  batchReplaceProject: (
+    projectId: string,
+    payload: {
+      find_text: string;
+      replace_text: string;
+      include_notes?: boolean;
+      page_ids?: string[];
+    }
+  ) =>
+    request<{
+      project: Project;
+      affected_pages: {
+        page_id: string;
+        page_num: number;
+        title: string;
+        count: number;
+        fields: string[];
+      }[];
+      total_replacements: number;
+      audit: DeckConsistencyReport;
+    }>(`/api/projects/${projectId}/batch-replace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 };

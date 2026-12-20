@@ -317,3 +317,66 @@ export interface JobState {
   result?: Record<string, any> | null;
   error?: string | null;
 }
+
+export interface StorylineIssue {
+  page_id: string;
+  page_num: number;
+  kind: string;
+  severity: "warning" | "info";
+  message: string;
+  suggestion: string;
+}
+
+export interface StorylineSequenceItem {
+  page_id: string;
+  page_num: number;
+  role: PageRole;
+  title: string;
+  layout_id: TemplateLayoutId | string;
+  layout_name: string;
+}
+
+export interface MetricConflictItem {
+  concept: string;
+  message: string;
+  variants: {
+    value: string;
+    normalized: string;
+    pages: number[];
+    snippets: string[];
+  }[];
+}
+
+export interface TermVariantGroup {
+  group: string;
+  message: string;
+  recommended: string;
+  variants: {
+    term: string;
+    pages: number[];
+    count: number;
+  }[];
+}
+
+export interface TrackedNumberItem {
+  value: string;
+  pages: number[];
+  count: number;
+}
+
+export interface DeckConsistencyReport {
+  project_id: string;
+  page_count: number;
+  storyline: {
+    health_score: number;
+    issue_count: number;
+    issues: StorylineIssue[];
+    layout_sequence: StorylineSequenceItem[];
+  };
+  consistency: {
+    conflict_count: number;
+    metric_conflicts: MetricConflictItem[];
+    term_variants: TermVariantGroup[];
+    tracked_numbers: TrackedNumberItem[];
+  };
+}

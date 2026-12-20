@@ -17,6 +17,8 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Layers,
+  LayoutGrid,
+  List,
   Loader2,
   MessageSquare,
   Mic,
@@ -24,6 +26,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Replace,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -38,6 +41,7 @@ import { useJobStream } from "../hooks/useJobStream";
 import type {
   ColorPalette,
   ConcreteRenderMode,
+  DeckConsistencyReport,
   DeckOptions,
   ExportHistoryItem,
   JobState,
@@ -51,10 +55,12 @@ import type {
 import type { CostEstimate, DeckQAReport } from "../types_v2";
 import { BrandKitModal } from "./BrandKitModal";
 import { ColorStudioModal } from "./ColorStudioModal";
+import { ConsistencyCopilotModal } from "./ConsistencyCopilotModal";
 import { ExportModal } from "./ExportModal";
 import { ReviewShareModal } from "./ReviewShareModal";
 import { SkillInspectorModal } from "./SkillInspectorModal";
 import { SlideStudioModal } from "./SlideStudioModal";
+import { StorylineBoard } from "./StorylineBoard";
 import {
   TemplateSlideThumb,
   inferClientTemplateSpec,
@@ -157,6 +163,9 @@ export const DeckWorkspace: React.FC<Props> = ({
   } | null>(null);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"detail" | "storyline">("detail");
+  const [consistencyOpen, setConsistencyOpen] = useState(false);
+  const [consistencyReport, setConsistencyReport] = useState<DeckConsistencyReport | null>(null);
 
   const styleRef = useRef<HTMLInputElement>(null);
   const bgRef = useRef<HTMLInputElement>(null);
@@ -167,6 +176,19 @@ export const DeckWorkspace: React.FC<Props> = ({
       .then((res) => setExportHistory(res.items || []))
       .catch(() => {});
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getConsistencyAudit(project.id)
+      .then((res) => {
+        if (!cancelled) setConsistencyReport(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, project.updated_at, project.pages.length]);
 
   // Auto-open review modal if URL has ?review=<project.id>
   useEffect(() => {
@@ -1193,11 +1215,114 @@ export const DeckWorkspace: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Slide Cards Storyboard (Handle-only Drag-and-drop so text selection in inputs/textareas works cleanly) */}
+      {/* Workflow View Switcher & Consistency / Layout Auto-Fix Sub-Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setViewMode("detail")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              viewMode === "detail"
+                ? "bg-indigo-600 text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            分镜详编
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("storyline")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              viewMode === "storyline"
+                ? "bg-indigo-600 text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            一屏故事线俯瞰
+            {(consistencyReport?.storyline.issue_count || 0) > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                  viewMode === "storyline"
+                    ? "bg-white/25 text-white"
+                    : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {consistencyReport!.storyline.issue_count}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setConsistencyOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+              (consistencyReport?.consistency.conflict_count || 0) > 0
+                ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+            }`}
+          >
+            <Replace className="h-3.5 w-3.5 text-indigo-600" />
+            全篇口径管家 & 批量改稿
+            {(consistencyReport?.consistency.conflict_count || 0) > 0 && (
+              <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                {consistencyReport!.consistency.conflict_count} 处冲突
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={autoFixLoading || project.pages.length === 0}
+            onClick={handleRunAutoFix}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-45"
+          >
+            {autoFixLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+            )}
+            排版体检修复 (0 Token)
+          </button>
+        </div>
+      </div>
+
+      {/* Storyline Bird's-Eye Board OR Detailed Slide Cards Storyboard */}
+      {viewMode === "storyline" ? (
+        <StorylineBoard
+          pages={project.pages}
+          roles={meta.page_roles}
+          palette={candidateTrialOptions().color_palette}
+          aspectRatio={candidateTrialOptions().aspect_ratio}
+          auditReport={consistencyReport}
+          onPatchPage={(pageId, patch) => handlePatchPage(pageId, patch)}
+          onReorderPages={(fromId, toId) => handleDropReorder(fromId, toId)}
+          onInsertAfter={(pageId) => handleInsertPageAfter(pageId)}
+          onDeletePage={(pageId) => handleDeletePage(pageId)}
+          onOpenTemplateStudio={(pageId) => {
+            setStudioSeedInstruction("");
+            setStudioInitialMode("template");
+            setStudioPageId(pageId);
+          }}
+          onJumpToDetail={(pageId) => {
+            setViewMode("detail");
+            window.setTimeout(() => {
+              document
+                .getElementById(`slide-card-${pageId}`)
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }, 60);
+          }}
+          onAddEndPage={handleAddPage}
+        />
+      ) : (
       <div className="space-y-3">
         {project.pages.map((page, idx) => (
           <div
             key={page.id}
+            id={`slide-card-${page.id}`}
             onDragOver={(e) => {
               if (!draggedPageId) return;
               e.preventDefault();
@@ -1307,6 +1432,7 @@ export const DeckWorkspace: React.FC<Props> = ({
           在末尾新增一页幻灯片
         </button>
       </div>
+      )}
 
       {/* Unified Appearance & Brand Drawer (replaces 5 scattered panels) */}
       {appearanceOpen && (
@@ -1843,6 +1969,19 @@ export const DeckWorkspace: React.FC<Props> = ({
         onToggleAiInpaint={setUseAiInpaint}
         onExport={(mode) => handleExport(mode)}
         onClose={() => setExportDrawerOpen(false)}
+      />
+
+      {/* Cross-Slide Metric & Terminology Consistency Copilot Modal */}
+      <ConsistencyCopilotModal
+        open={consistencyOpen}
+        projectId={project.id}
+        initialReport={consistencyReport}
+        onProjectUpdated={(updated, freshAudit) => {
+          onProjectUpdated(updated);
+          setConsistencyReport(freshAudit);
+        }}
+        onNotify={onNotify}
+        onClose={() => setConsistencyOpen(false)}
       />
 
       {/* Prompt Skill Inspector Modal */}
